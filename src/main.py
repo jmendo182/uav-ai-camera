@@ -7,6 +7,7 @@ from config import (
     RECORDINGS_DIRNAME,
     WIDTH,
 )
+from logger import EventLogger
 from recorder import Recorder
 from utils import bytes_to_gb, ensure_dir, get_free_space_bytes, get_mountpoint
 
@@ -21,10 +22,21 @@ def main() -> int:
     recordings_dir = mountpoint / RECORDINGS_DIRNAME
     ensure_dir(recordings_dir)
 
+    log_path = recordings_dir / "events.jsonl"
+    event_logger = EventLogger(log_path)
+
     free_gb = bytes_to_gb(get_free_space_bytes(recordings_dir))
+
     print(f"USB mountpoint: {mountpoint}")
     print(f"Recordings dir: {recordings_dir}")
     print(f"Free space: {free_gb:.2f} GB")
+
+    event_logger.log(
+        "app_start",
+        mountpoint=str(mountpoint),
+        recordings_dir=str(recordings_dir),
+        free_gb=round(free_gb, 2),
+    )
 
     recorder = Recorder(
         output_dir=recordings_dir,
@@ -33,17 +45,22 @@ def main() -> int:
         height=HEIGHT,
         fps=FPS,
         bitrate=BITRATE,
+        event_logger=event_logger,
     )
 
     try:
         recorder.start()
+        event_logger.log("app_stop", reason="normal_exit")
         return 0
     except KeyboardInterrupt:
         recorder.stop()
+        event_logger.log("app_stop", reason="keyboard_interrupt")
         return 0
     except Exception as exc:
-        print(f"Fatal error: {exc}")
+        event_logger.log("error", message=str(exc))
         recorder.stop()
+        event_logger.log("app_stop", reason="error_exit")
+        print(f"Fatal error: {exc}")
         return 1
 
 

@@ -4,6 +4,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from logger import EventLogger
+from utils import bytes_to_gb, get_free_space_bytes
+
 
 class Recorder:
     def __init__(
@@ -14,6 +17,7 @@ class Recorder:
         height: int,
         fps: int,
         bitrate: int,
+        event_logger: EventLogger,
     ) -> None:
         self.output_dir = output_dir
         self.clip_seconds = clip_seconds
@@ -21,6 +25,7 @@ class Recorder:
         self.height = height
         self.fps = fps
         self.bitrate = bitrate
+        self.event_logger = event_logger
         self.process: subprocess.Popen | None = None
         self._stop_requested = False
 
@@ -48,6 +53,19 @@ class Recorder:
             output_path = self.build_output_path()
             cmd = self.build_command(output_path)
 
+            free_gb = bytes_to_gb(get_free_space_bytes(self.output_dir))
+
+            self.event_logger.log(
+                "clip_start",
+                filename=output_path.name,
+                clip_seconds=self.clip_seconds,
+                width=self.width,
+                height=self.height,
+                fps=self.fps,
+                bitrate=self.bitrate,
+                free_gb=round(free_gb, 2),
+            )
+
             print(f"Starting clip: {output_path.name}")
             print(" ".join(cmd))
 
@@ -56,12 +74,32 @@ class Recorder:
             self.process = None
 
             if self._stop_requested:
+                self.event_logger.log(
+                    "clip_finish",
+                    filename=output_path.name,
+                    status="stopped",
+                )
                 break
 
             if return_code != 0:
+                self.event_logger.log(
+                    "error",
+                    message="rpicam-vid exited with non-zero status",
+                    filename=output_path.name,
+                    return_code=return_code,
+                )
                 raise RuntimeError(f"rpicam-vid exited with code {return_code}")
 
-            # Small guard so filenames do not collide if a clip ends and restarts quickly
+            file_size_bytes = output_path.stat().st_size if output_path.exists() else 0
+
+            self.event_logger.log(
+                "clip_finish",
+                filename=output_path.name,
+                status="completed",
+                return_code=return_code,
+                size_bytes=file_size_bytes,
+            )
+
             time.sleep(1)
 
     def stop(self) -> None:
