@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Camera Recorder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jmendo182
+WorkingDirectory=/home/jmendo182/ai_camera
+ExecStart=/home/jmendo182/ai_camera/.venv/bin/python /home/jmendo182/ai_camera/src/main.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
