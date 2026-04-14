@@ -17,6 +17,7 @@ class Recorder:
         height: int,
         fps: int,
         bitrate: int,
+        min_free_space_gb: float,
         event_logger: EventLogger,
     ) -> None:
         self.output_dir = output_dir
@@ -25,6 +26,7 @@ class Recorder:
         self.height = height
         self.fps = fps
         self.bitrate = bitrate
+        self.min_free_space_gb = min_free_space_gb
         self.event_logger = event_logger
         self.process: subprocess.Popen | None = None
         self._stop_requested = False
@@ -45,15 +47,28 @@ class Recorder:
             "-o", str(output_path),
         ]
 
+    def check_free_space(self) -> float:
+        free_gb = bytes_to_gb(get_free_space_bytes(self.output_dir))
+        if free_gb < self.min_free_space_gb:
+            self.event_logger.log(
+                "low_disk_space",
+                free_gb=round(free_gb, 2),
+                min_free_space_gb=self.min_free_space_gb,
+            )
+            raise RuntimeError(
+                f"Low disk space: {free_gb:.2f} GB free, "
+                f"minimum required is {self.min_free_space_gb:.2f} GB"
+            )
+        return free_gb
+
     def start(self) -> None:
         self._stop_requested = False
         print("Recorder loop starting...")
 
         while not self._stop_requested:
+            free_gb = self.check_free_space()
             output_path = self.build_output_path()
             cmd = self.build_command(output_path)
-
-            free_gb = bytes_to_gb(get_free_space_bytes(self.output_dir))
 
             self.event_logger.log(
                 "clip_start",

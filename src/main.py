@@ -4,6 +4,7 @@ from config import (
     DEVICE,
     FPS,
     HEIGHT,
+    MIN_FREE_SPACE_GB,
     RECORDINGS_DIRNAME,
     WIDTH,
 )
@@ -36,6 +37,7 @@ def main() -> int:
         mountpoint=str(mountpoint),
         recordings_dir=str(recordings_dir),
         free_gb=round(free_gb, 2),
+        min_free_space_gb=MIN_FREE_SPACE_GB,
     )
 
     recorder = Recorder(
@@ -45,6 +47,7 @@ def main() -> int:
         height=HEIGHT,
         fps=FPS,
         bitrate=BITRATE,
+        min_free_space_gb=MIN_FREE_SPACE_GB,
         event_logger=event_logger,
     )
 
