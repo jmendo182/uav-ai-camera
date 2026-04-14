@@ -1,3 +1,4 @@
+from clip_state import ClipState
 from config import (
     BITRATE,
     CLIP_SECONDS,
@@ -24,7 +25,10 @@ def main() -> int:
     ensure_dir(recordings_dir)
 
     log_path = recordings_dir / "events.jsonl"
+    state_path = recordings_dir / "current_clip.json"
+
     event_logger = EventLogger(log_path)
+    clip_state = ClipState(state_path)
 
     free_gb = round(bytes_to_gb(get_free_space_bytes(recordings_dir)), 2)
 
@@ -37,6 +41,7 @@ def main() -> int:
         mountpoint=str(mountpoint),
         recordings_dir=str(recordings_dir),
         log_path=str(log_path),
+        state_path=str(state_path),
         free_gb=free_gb,
         min_free_space_gb=MIN_FREE_SPACE_GB,
         clip_seconds=CLIP_SECONDS,
@@ -55,6 +60,7 @@ def main() -> int:
         bitrate=BITRATE,
         min_free_space_gb=MIN_FREE_SPACE_GB,
         event_logger=event_logger,
+        clip_state=clip_state,
     )
 
     try:

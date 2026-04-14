@@ -4,6 +4,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from clip_state import ClipState
 from logger import EventLogger
 from utils import bytes_to_gb, get_free_space_bytes
 
@@ -19,6 +20,7 @@ class Recorder:
         bitrate: int,
         min_free_space_gb: float,
         event_logger: EventLogger,
+        clip_state: ClipState,
     ) -> None:
         self.output_dir = output_dir
         self.clip_seconds = clip_seconds
@@ -28,6 +30,7 @@ class Recorder:
         self.bitrate = bitrate
         self.min_free_space_gb = min_free_space_gb
         self.event_logger = event_logger
+        self.clip_state = clip_state
         self.process: subprocess.Popen | None = None
         self._stop_requested = False
 
@@ -40,12 +43,18 @@ class Recorder:
         return [
             "rpicam-vid",
             "-n",
-            "-t", str(self.clip_seconds * 1000),
-            "--width", str(self.width),
-            "--height", str(self.height),
-            "--framerate", str(self.fps),
-            "--bitrate", str(self.bitrate),
-            "-o", str(output_path),
+            "-t",
+            str(self.clip_seconds * 1000),
+            "--width",
+            str(self.width),
+            "--height",
+            str(self.height),
+            "--framerate",
+            str(self.fps),
+            "--bitrate",
+            str(self.bitrate),
+            "-o",
+            str(output_path),
         ]
 
     def check_free_space(self) -> float:
@@ -72,6 +81,14 @@ class Recorder:
             clip_id, output_path = self.build_clip_info()
             cmd = self.build_command(output_path)
             clip_started_at = time.time()
+
+            self.clip_state.write(
+                clip_id=clip_id,
+                filename=output_path.name,
+                path=str(output_path),
+                status="recording",
+                started_at_epoch=clip_started_at,
+            )
 
             self.event_logger.log(
                 "clip_start",
@@ -100,6 +117,14 @@ class Recorder:
             free_gb_after = round(bytes_to_gb(get_free_space_bytes(self.output_dir)), 2)
 
             if self._stop_requested:
+                self.clip_state.write(
+                    clip_id=clip_id,
+                    filename=output_path.name,
+                    path=str(output_path),
+                    status="stopped",
+                    started_at_epoch=clip_started_at,
+                    finished_at_epoch=clip_finished_at,
+                )
                 self.event_logger.log(
                     "clip_finish",
                     clip_id=clip_id,
@@ -115,6 +140,14 @@ class Recorder:
                 break
 
             if return_code != 0:
+                self.clip_state.write(
+                    clip_id=clip_id,
+                    filename=output_path.name,
+                    path=str(output_path),
+                    status="error",
+                    started_at_epoch=clip_started_at,
+                    finished_at_epoch=clip_finished_at,
+                )
                 self.event_logger.log(
                     "error",
                     clip_id=clip_id,
@@ -128,6 +161,15 @@ class Recorder:
                     free_gb_after=free_gb_after,
                 )
                 raise RuntimeError(f"rpicam-vid exited with code {return_code}")
+
+            self.clip_state.write(
+                clip_id=clip_id,
+                filename=output_path.name,
+                path=str(output_path),
+                status="completed",
+                started_at_epoch=clip_started_at,
+                finished_at_epoch=clip_finished_at,
+            )
 
             self.event_logger.log(
                 "clip_finish",
