@@ -1,10 +1,10 @@
 from config import (
     BITRATE,
+    CLIP_SECONDS,
     DEVICE,
     FPS,
     HEIGHT,
     RECORDINGS_DIRNAME,
-    SEGMENT_MS,
     WIDTH,
 )
 from recorder import Recorder
@@ -28,7 +28,7 @@ def main() -> int:
 
     recorder = Recorder(
         output_dir=recordings_dir,
-        segment_ms=SEGMENT_MS,
+        clip_seconds=CLIP_SECONDS,
         width=WIDTH,
         height=HEIGHT,
         fps=FPS,
@@ -37,7 +37,7 @@ def main() -> int:
 
     try:
         recorder.start()
-        return recorder.wait()
+        return 0
     except KeyboardInterrupt:
         recorder.stop()
         return 0

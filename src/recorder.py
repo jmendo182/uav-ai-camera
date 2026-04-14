@@ -1,5 +1,7 @@
 import signal
 import subprocess
+import time
+from datetime import datetime
 from pathlib import Path
 
 
@@ -7,46 +9,64 @@ class Recorder:
     def __init__(
         self,
         output_dir: Path,
-        segment_ms: int,
+        clip_seconds: int,
         width: int,
         height: int,
         fps: int,
         bitrate: int,
     ) -> None:
         self.output_dir = output_dir
-        self.segment_ms = segment_ms
+        self.clip_seconds = clip_seconds
         self.width = width
         self.height = height
         self.fps = fps
         self.bitrate = bitrate
         self.process: subprocess.Popen | None = None
+        self._stop_requested = False
 
-    def build_command(self) -> list[str]:
-        output_pattern = str(self.output_dir / "clip_%04d.h264")
+    def build_output_path(self) -> Path:
+        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        return self.output_dir / f"{timestamp}.mp4"
+
+    def build_command(self, output_path: Path) -> list[str]:
         return [
             "rpicam-vid",
             "-n",
-            "-t", "0",
-            "--segment", str(self.segment_ms),
-            "--inline",
+            "-t", str(self.clip_seconds * 1000),
             "--width", str(self.width),
             "--height", str(self.height),
             "--framerate", str(self.fps),
             "--bitrate", str(self.bitrate),
-            "--intra", str(max(1, self.fps)),
-            "-o", output_pattern,
+            "-o", str(output_path),
         ]
 
     def start(self) -> None:
-        if self.process is not None:
-            raise RuntimeError("Recorder is already running")
+        self._stop_requested = False
+        print("Recorder loop starting...")
 
-        cmd = self.build_command()
-        print("Starting recorder:")
-        print(" ".join(cmd))
-        self.process = subprocess.Popen(cmd)
+        while not self._stop_requested:
+            output_path = self.build_output_path()
+            cmd = self.build_command(output_path)
+
+            print(f"Starting clip: {output_path.name}")
+            print(" ".join(cmd))
+
+            self.process = subprocess.Popen(cmd)
+            return_code = self.process.wait()
+            self.process = None
+
+            if self._stop_requested:
+                break
+
+            if return_code != 0:
+                raise RuntimeError(f"rpicam-vid exited with code {return_code}")
+
+            # Small guard so filenames do not collide if a clip ends and restarts quickly
+            time.sleep(1)
 
     def stop(self) -> None:
+        self._stop_requested = True
+
         if self.process is None:
             return
 
@@ -61,8 +81,3 @@ class Recorder:
             self.process.wait()
 
         self.process = None
-
-    def wait(self) -> int:
-        if self.process is None:
-            raise RuntimeError("Recorder is not running")
-        return self.process.wait()

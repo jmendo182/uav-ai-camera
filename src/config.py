@@ -1,7 +1,7 @@
 from pathlib import Path
 
 DEVICE = "/dev/sda1"
-SEGMENT_MS = 60_000
+CLIP_SECONDS = 60
 WIDTH = 1280
 HEIGHT = 720
 FPS = 30
