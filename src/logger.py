@@ -13,7 +13,7 @@ class EventLogger:
         entry = {
             "ts": datetime.now(timezone.utc).isoformat(),
             "event": event,
-            **data,
+            "data": data,
         }
 
         with self.log_path.open("a", encoding="utf-8") as f:

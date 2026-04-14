@@ -26,7 +26,7 @@ def main() -> int:
     log_path = recordings_dir / "events.jsonl"
     event_logger = EventLogger(log_path)
 
-    free_gb = bytes_to_gb(get_free_space_bytes(recordings_dir))
+    free_gb = round(bytes_to_gb(get_free_space_bytes(recordings_dir)), 2)
 
     print(f"USB mountpoint: {mountpoint}")
     print(f"Recordings dir: {recordings_dir}")
@@ -36,8 +36,14 @@ def main() -> int:
         "app_start",
         mountpoint=str(mountpoint),
         recordings_dir=str(recordings_dir),
-        free_gb=round(free_gb, 2),
+        log_path=str(log_path),
+        free_gb=free_gb,
         min_free_space_gb=MIN_FREE_SPACE_GB,
+        clip_seconds=CLIP_SECONDS,
+        width=WIDTH,
+        height=HEIGHT,
+        fps=FPS,
+        bitrate=BITRATE,
     )
 
     recorder = Recorder(
