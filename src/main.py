@@ -1,7 +1,3 @@
-import signal
-import sys
-from pathlib import Path
-
 from config import (
     BITRATE,
     DEVICE,
@@ -38,13 +34,6 @@ def main() -> int:
         fps=FPS,
         bitrate=BITRATE,
     )
-
-    def handle_signal(signum, frame):
-        recorder.stop()
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, handle_signal)
-    signal.signal(signal.SIGTERM, handle_signal)
 
     try:
         recorder.start()

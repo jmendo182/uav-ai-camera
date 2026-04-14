@@ -1,6 +1,5 @@
 import signal
 import subprocess
-import sys
 from pathlib import Path
 
 
@@ -28,15 +27,15 @@ class Recorder:
             "rpicam-vid",
             "-n",
             "-t", "0",
-        "--segment", str(self.segment_ms),
-        "--inline",
-        "--width", str(self.width),
-        "--height", str(self.height),
-        "--framerate", str(self.fps),
-        "--bitrate", str(self.bitrate),
-        "--intra", str(max(1, self.fps)),
-        "-o", output_pattern,
-    ]
+            "--segment", str(self.segment_ms),
+            "--inline",
+            "--width", str(self.width),
+            "--height", str(self.height),
+            "--framerate", str(self.fps),
+            "--bitrate", str(self.bitrate),
+            "--intra", str(max(1, self.fps)),
+            "-o", output_pattern,
+        ]
 
     def start(self) -> None:
         if self.process is not None:
@@ -51,7 +50,7 @@ class Recorder:
         if self.process is None:
             return
 
-        print("\nStopping recorder...")
+        print("Stopping recorder...")
         self.process.send_signal(signal.SIGINT)
 
         try:
