@@ -1,5 +1,6 @@
 import os
 import queue
+import threading
 import multiprocessing as mp
 import subprocess
 from pathlib import Path
@@ -34,6 +35,7 @@ class PosterDemoData(app_callback_class):
     def __init__(self):
         super().__init__()
         self.display_queue = mp.Queue(maxsize=2)
+        self.stop_event = mp.Event()
 
 
 def get_screen_size():
@@ -107,7 +109,7 @@ def push_latest_frame(display_queue, frame):
         pass
 
 
-def display_loop(display_queue):
+def display_loop(display_queue, stop_event):
     screen_w, screen_h = get_screen_size()
 
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
@@ -116,6 +118,9 @@ def display_loop(display_queue):
     cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
     while True:
+        if stop_event.is_set():
+            break
+
         frame = display_queue.get()
         if frame is None:
             break
@@ -125,6 +130,16 @@ def display_loop(display_queue):
 
         key = cv2.waitKey(1) & 0xFF
         if key in (27, ord("q")):
+            stop_event.set()
+            break
+
+        try:
+            visible = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE)
+            if visible < 1:
+                stop_event.set()
+                break
+        except cv2.error:
+            stop_event.set()
             break
 
     cv2.destroyAllWindows()
@@ -235,6 +250,14 @@ class PosterDemoApp(GStreamerDetectionApp):
         return Gst.FlowReturn.OK
 
 
+def watch_for_stop(app, stop_event):
+    stop_event.wait()
+    try:
+        app.shutdown()
+    except Exception as exc:
+        print(f"Shutdown error: {exc}")
+
+
 def main():
     project_root = Path(__file__).resolve().parent.parent
     env_file = project_root / ".env"
@@ -242,16 +265,28 @@ def main():
         os.environ["HAILO_ENV_FILE"] = str(env_file)
 
     user_data = PosterDemoData()
-    display_process = mp.Process(target=display_loop, args=(user_data.display_queue,), daemon=True)
+    display_process = mp.Process(
+        target=display_loop,
+        args=(user_data.display_queue, user_data.stop_event),
+        daemon=True,
+    )
     display_process.start()
 
     app = PosterDemoApp(user_data)
+
+    stop_thread = threading.Thread(
+        target=watch_for_stop,
+        args=(app, user_data.stop_event),
+        daemon=True,
+    )
+    stop_thread.start()
 
     try:
         app.run()
     except SystemExit:
         pass
     finally:
+        user_data.stop_event.set()
         try:
             user_data.display_queue.put_nowait(None)
         except Exception:
