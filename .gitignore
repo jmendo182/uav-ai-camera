@@ -5,3 +5,4 @@ recordings/
 *.h264
 *.mp4
 .vscode/
+hailort.log

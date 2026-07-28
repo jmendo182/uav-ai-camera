@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Camera parked-car surveillance
+After=local-fs.target
+
+[Service]
+Type=simple
+User=jmendo182
+WorkingDirectory=/home/jmendo182/ai_camera
+ExecStart=/home/jmendo182/ai_camera/scripts/start_parking_surveillance.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
