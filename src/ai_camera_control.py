@@ -517,6 +517,53 @@ class CameraControl(Gtk.Window):
                 color: #78909c;
                 font-style: italic;
             }
+
+            .diagnostics-banner-good {
+                background-color: #e8f5e9;
+                border: 1px solid #a5d6a7;
+                border-radius: 8px;
+            }
+
+            .diagnostics-banner-warning {
+                background-color: #fff8e1;
+                border: 1px solid #ffe082;
+                border-radius: 8px;
+            }
+
+            .diagnostics-banner-error {
+                background-color: #ffebee;
+                border: 1px solid #ef9a9a;
+                border-radius: 8px;
+            }
+
+            .diagnostics-banner-title {
+                color: #263238;
+                font-size: 17px;
+                font-weight: bold;
+            }
+
+            .diagnostics-banner-detail {
+                color: #455a64;
+                font-size: 13px;
+            }
+
+            .diagnostics-card-name {
+                color: #607d8b;
+                font-size: 12px;
+            }
+
+            .diagnostics-card-value {
+                color: #263238;
+                font-size: 13px;
+                font-weight: bold;
+            }
+
+            .diagnostics-log {
+                background-color: #ffffff;
+                color: #263238;
+                font-family: monospace;
+                font-size: 12px;
+            }
             """
         )
 
@@ -1179,15 +1226,292 @@ class CameraControl(Gtk.Window):
         return page
 
     def _diagnostics_page(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        refresh = Gtk.Button(label="Refresh Diagnostics")
-        refresh.connect("clicked", self.refresh_diagnostics)
-        box.pack_start(refresh, False, False, 0)
-        self.diagnostics = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        scroll = Gtk.ScrolledWindow()
-        scroll.add(self.diagnostics)
-        box.pack_start(scroll, True, True, 0)
-        return box
+        page = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+        )
+        page.set_border_width(14)
+        page.get_style_context().add_class("status-page")
+
+        # Header
+        header = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=12,
+        )
+        page.pack_start(header, False, False, 0)
+
+        header_text = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=3,
+        )
+        header.pack_start(header_text, True, True, 0)
+
+        title = Gtk.Label(label="Diagnostics", xalign=0)
+        title.get_style_context().add_class(
+            "recordings-title"
+        )
+        header_text.pack_start(title, False, False, 0)
+
+        subtitle = Gtk.Label(
+            label=(
+                "Current system state and the most recent "
+                "Field Mode boot"
+            ),
+            xalign=0,
+        )
+        subtitle.get_style_context().add_class(
+            "recordings-summary"
+        )
+        header_text.pack_start(subtitle, False, False, 0)
+
+        self.diagnostics_updated_label = Gtk.Label(
+            label="Not refreshed",
+            xalign=0,
+        )
+        self.diagnostics_updated_label.get_style_context().add_class(
+            "recordings-summary"
+        )
+        header_text.pack_start(
+            self.diagnostics_updated_label,
+            False,
+            False,
+            0,
+        )
+
+        save_button = Gtk.Button(label="Save Report")
+        save_button.set_size_request(130, 38)
+        save_button.connect(
+            "clicked",
+            self.save_diagnostics_report,
+        )
+        header.pack_end(save_button, False, False, 0)
+
+        refresh_button = Gtk.Button(label="Refresh")
+        refresh_button.set_size_request(120, 38)
+        refresh_button.connect(
+            "clicked",
+            self.refresh_diagnostics,
+        )
+        header.pack_end(refresh_button, False, False, 0)
+
+        # Overall health banner
+        self.diagnostics_banner = Gtk.Frame()
+        self.diagnostics_banner.set_shadow_type(
+            Gtk.ShadowType.NONE
+        )
+        self.diagnostics_banner.get_style_context().add_class(
+            "diagnostics-banner-warning"
+        )
+        page.pack_start(
+            self.diagnostics_banner,
+            False,
+            False,
+            0,
+        )
+
+        banner_content = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=4,
+        )
+        banner_content.set_border_width(14)
+        self.diagnostics_banner.add(banner_content)
+
+        self.diagnostics_banner_title = Gtk.Label(
+            label="CHECKING SYSTEM HEALTH",
+            xalign=0,
+        )
+        self.diagnostics_banner_title.get_style_context().add_class(
+            "diagnostics-banner-title"
+        )
+        banner_content.pack_start(
+            self.diagnostics_banner_title,
+            False,
+            False,
+            0,
+        )
+
+        self.diagnostics_banner_detail = Gtk.Label(
+            label="Collecting current and previous-boot information.",
+            xalign=0,
+        )
+        self.diagnostics_banner_detail.set_line_wrap(True)
+        self.diagnostics_banner_detail.get_style_context().add_class(
+            "diagnostics-banner-detail"
+        )
+        banner_content.pack_start(
+            self.diagnostics_banner_detail,
+            False,
+            False,
+            0,
+        )
+
+        self.diagnostics_values = {}
+
+        def make_summary_card(title_text, fields):
+            frame = Gtk.Frame()
+            frame.set_shadow_type(Gtk.ShadowType.NONE)
+            frame.set_hexpand(True)
+            frame.get_style_context().add_class("status-card")
+
+            content = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                spacing=10,
+            )
+            content.set_border_width(14)
+            frame.add(content)
+
+            heading = Gtk.Label(
+                label=title_text,
+                xalign=0,
+            )
+            heading.get_style_context().add_class(
+                "card-title"
+            )
+            content.pack_start(
+                heading,
+                False,
+                False,
+                0,
+            )
+
+            grid = Gtk.Grid(
+                column_spacing=14,
+                row_spacing=7,
+            )
+            content.pack_start(grid, False, False, 0)
+
+            for row, (label_text, key) in enumerate(fields):
+                name = Gtk.Label(
+                    label=label_text,
+                    xalign=0,
+                )
+                name.get_style_context().add_class(
+                    "diagnostics-card-name"
+                )
+
+                value = Gtk.Label(
+                    label="Checking...",
+                    xalign=1,
+                )
+                value.set_hexpand(True)
+                value.set_selectable(True)
+                value.get_style_context().add_class(
+                    "diagnostics-card-value"
+                )
+
+                grid.attach(name, 0, row, 1, 1)
+                grid.attach(value, 1, row, 1, 1)
+
+                self.diagnostics_values[key] = value
+
+            return frame
+
+        cards = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=12,
+        )
+        page.pack_start(cards, False, False, 0)
+
+        cards.pack_start(
+            make_summary_card(
+                "CURRENT SYSTEM",
+                (
+                    ("Mode", "current_mode"),
+                    ("Surveillance", "current_camera"),
+                    ("Watchdog", "current_watchdog"),
+                    ("Recording USB", "current_usb"),
+                    ("Power", "current_power"),
+                    ("Temperature", "current_temperature"),
+                ),
+            ),
+            True,
+            True,
+            0,
+        )
+
+        cards.pack_start(
+            make_summary_card(
+                "PREVIOUS FIELD BOOT",
+                (
+                    ("Boot mode", "previous_mode"),
+                    ("Camera restarts", "previous_camera_restarts"),
+                    ("Watchdog restarts", "previous_watchdog_restarts"),
+                    ("Undervoltage events", "previous_undervoltage"),
+                    ("Hailo warning", "previous_hailo"),
+                    ("Shutdown", "previous_shutdown"),
+                ),
+            ),
+            True,
+            True,
+            0,
+        )
+
+        cards.pack_start(
+            make_summary_card(
+                "LATEST HEALTH LOG",
+                (
+                    ("Samples", "health_samples"),
+                    ("Period", "health_period"),
+                    ("Temperature", "health_temperature"),
+                    ("Maximum load", "health_load"),
+                    ("Camera inactive", "health_camera_inactive"),
+                    ("Active power warnings", "health_active_power"),
+                ),
+            ),
+            True,
+            True,
+            0,
+        )
+
+        # Detailed log sections
+        self.diagnostics_notebook = Gtk.Notebook()
+        self.diagnostics_notebook.set_scrollable(True)
+        page.pack_start(
+            self.diagnostics_notebook,
+            True,
+            True,
+            0,
+        )
+
+        self.diagnostics_views = {}
+
+        for key, label_text in (
+            ("health", "Health Log"),
+            ("services", "Service Activity"),
+            ("power", "Power & Hailo"),
+            ("raw", "Raw Boot Log"),
+        ):
+            view = Gtk.TextView(
+                editable=False,
+                monospace=True,
+                wrap_mode=Gtk.WrapMode.NONE,
+            )
+            view.set_left_margin(8)
+            view.set_right_margin(8)
+            view.set_top_margin(8)
+            view.set_bottom_margin(8)
+            view.get_style_context().add_class(
+                "diagnostics-log"
+            )
+
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(
+                Gtk.PolicyType.AUTOMATIC,
+                Gtk.PolicyType.AUTOMATIC,
+            )
+            scroll.add(view)
+
+            self.diagnostics_notebook.append_page(
+                scroll,
+                Gtk.Label(label=label_text),
+            )
+            self.diagnostics_views[key] = view
+
+        # Keep this alias for compatibility with older code.
+        self.diagnostics = self.diagnostics_views["raw"]
+        self.diagnostics_report_text = ""
+
+        return page
 
     def on_event_selection_changed(
         self,
@@ -2019,23 +2343,578 @@ class CameraControl(Gtk.Window):
             self.on_event_selection_changed(selection)
 
     def refresh_diagnostics(self, _button=None) -> None:
-        journal = command(
-            "journalctl", "-b", "-1", "--no-pager", "-n", "120", "-o", "short-iso"
-        ).stdout
-        watchdog = ""
-        try:
-            watchdog = WATCHDOG_FILE.read_text()
-        except OSError:
-            watchdog = "No current watchdog state."
-        text = (
-            "===== LATEST HEALTH SUMMARY =====\n"
-            + health_summary()
-            + "\n\n===== WATCHDOG STATE =====\n"
-            + watchdog
-            + "\n\n===== END OF PREVIOUS BOOT =====\n"
-            + journal
+        def set_value(key: str, value: str) -> None:
+            self.diagnostics_values[key].set_text(value)
+
+        # Current system
+        mode = (
+            MODE_FILE.read_text().strip().title()
+            if MODE_FILE.exists()
+            else "Unknown"
         )
-        self.diagnostics.get_buffer().set_text(text)
+        camera_state = service_state(
+            "ai-camera-parking.service"
+        )
+        watchdog_state = service_state(
+            "ai-camera-field-watchdog.service"
+        )
+        usb_mounted = os.path.ismount(
+            "/mnt/ai-camera-usb"
+        )
+
+        power_output = command(
+            "vcgencmd",
+            "get_throttled",
+        ).stdout.strip()
+        power_raw = (
+            power_output.replace("throttled=", "").strip()
+            or "unknown"
+        )
+
+        try:
+            power_flags = int(power_raw, 16)
+        except ValueError:
+            power_flags = 0
+
+        active_power = power_flags & 0xF
+
+        if active_power:
+            current_power_text = f"Active warning ({power_raw})"
+        elif power_flags & 0xF0000:
+            current_power_text = (
+                f"Healthy now · previous warning ({power_raw})"
+            )
+        else:
+            current_power_text = f"Healthy ({power_raw})"
+
+        temperature = command(
+            "vcgencmd",
+            "measure_temp",
+        ).stdout.strip()
+        temperature = (
+            temperature.replace("temp=", "")
+            .replace("'C", "°C")
+            .strip()
+            or "Unavailable"
+        )
+
+        if mode.lower() == "maintenance":
+            current_camera_text = (
+                "Stopped"
+                if camera_state == "inactive"
+                else camera_state.title()
+            )
+            current_watchdog_text = (
+                "Not required"
+                if watchdog_state == "inactive"
+                else watchdog_state.title()
+            )
+        else:
+            current_camera_text = camera_state.title()
+            current_watchdog_text = watchdog_state.title()
+
+        set_value("current_mode", mode)
+        set_value("current_camera", current_camera_text)
+        set_value("current_watchdog", current_watchdog_text)
+        set_value(
+            "current_usb",
+            "Mounted" if usb_mounted else "Missing",
+        )
+        set_value("current_power", current_power_text)
+        set_value("current_temperature", temperature)
+
+        # Previous boot logs
+        previous_mode_log = command(
+            "journalctl",
+            "-b",
+            "-1",
+            "-u",
+            "ai-camera-mode-select.service",
+            "--no-pager",
+            "-o",
+            "short-iso",
+        ).stdout
+
+        previous_services = command(
+            "journalctl",
+            "-b",
+            "-1",
+            "-u",
+            "ai-camera-parking.service",
+            "-u",
+            "ai-camera-health-log.service",
+            "-u",
+            "ai-camera-field-watchdog.service",
+            "--no-pager",
+            "-o",
+            "short-iso",
+        ).stdout
+
+        previous_kernel = command(
+            "journalctl",
+            "-b",
+            "-1",
+            "-k",
+            "--no-pager",
+            "-o",
+            "short-iso",
+        ).stdout
+
+        previous_tail = command(
+            "journalctl",
+            "-b",
+            "-1",
+            "--no-pager",
+            "-n",
+            "250",
+            "-o",
+            "short-iso",
+        ).stdout
+
+        mode_lower = previous_mode_log.lower()
+        services_lower = previous_services.lower()
+
+        field_markers = (
+            "no hdmi monitor: selecting 5v/3a field mode",
+            "selecting 5v/3a field mode",
+            "selecting field mode",
+        )
+        maintenance_markers = (
+            "hdmi monitor: selecting 5v/5a maintenance mode",
+            "selecting 5v/5a maintenance mode",
+            "selecting maintenance mode",
+        )
+
+        if any(marker in mode_lower for marker in field_markers):
+            previous_mode = "Field"
+        elif any(
+            marker in mode_lower
+            for marker in maintenance_markers
+        ):
+            previous_mode = "Maintenance"
+        elif (
+            "started ai-camera-parking.service"
+            in services_lower
+            and "started ai-camera-field-watchdog.service"
+            in services_lower
+        ):
+            # Field Mode starts both surveillance and the field
+            # watchdog. This provides a reliable fallback when the
+            # selector's informational message is absent.
+            previous_mode = "Field"
+        else:
+            previous_mode = "Unknown"
+
+        camera_restarts = previous_services.count(
+            "ai-camera-parking.service: Scheduled restart job"
+        )
+        watchdog_restarts = previous_services.count(
+            "ai-camera-field-watchdog.service: Scheduled restart job"
+        )
+        watchdog_tracebacks = previous_services.count(
+            "Traceback"
+        )
+
+        undervoltage_count = sum(
+            1
+            for line in previous_kernel.splitlines()
+            if (
+                "undervoltage detected" in line.lower()
+                or "voltage low" in line.lower()
+            )
+        )
+
+        hailo_warning = (
+            "hailo_vdma_buffer_map" in previous_kernel
+            or "hailo_pci" in previous_kernel
+            and "warning:" in previous_kernel.lower()
+        )
+
+        orderly_shutdown = any(
+            marker in previous_tail
+            for marker in (
+                "Syncing filesystems",
+                "Powering off",
+                "Exiting successfully",
+            )
+        )
+
+        set_value("previous_mode", previous_mode)
+        set_value(
+            "previous_camera_restarts",
+            str(camera_restarts),
+        )
+        set_value(
+            "previous_watchdog_restarts",
+            str(watchdog_restarts),
+        )
+        set_value(
+            "previous_undervoltage",
+            str(undervoltage_count),
+        )
+        set_value(
+            "previous_hailo",
+            "Present" if hailo_warning else "None found",
+        )
+        set_value(
+            "previous_shutdown",
+            "Orderly" if orderly_shutdown else "Not confirmed",
+        )
+
+        # Latest health CSV
+        health_files = []
+
+        try:
+            health_files = sorted(
+                HEALTH.glob("health_*.csv"),
+                key=lambda item: item.stat().st_mtime,
+            )
+        except OSError:
+            health_files = []
+
+        health_rows = []
+        health_path = health_files[-1] if health_files else None
+
+        if health_path is not None:
+            try:
+                with health_path.open(newline="") as stream:
+                    health_rows = list(csv.DictReader(stream))
+            except OSError:
+                health_rows = []
+
+        if health_rows:
+            temperatures = [
+                float(row.get("temp_c", 0) or 0)
+                for row in health_rows
+            ]
+            loads = [
+                float(row.get("load_1m", 0) or 0)
+                for row in health_rows
+            ]
+
+            camera_inactive = sum(
+                row.get("camera_service") != "active"
+                for row in health_rows
+            )
+
+            active_power_samples = 0
+
+            for row in health_rows:
+                try:
+                    flags = int(
+                        (row.get("throttled") or "0")
+                        .replace("0x", ""),
+                        16,
+                    )
+                except ValueError:
+                    flags = 0
+
+                if flags & 0x5:
+                    active_power_samples += 1
+
+            first_timestamp = health_rows[0].get(
+                "timestamp",
+                "",
+            )
+            last_timestamp = health_rows[-1].get(
+                "timestamp",
+                "",
+            )
+
+            try:
+                first_dt = datetime.fromisoformat(
+                    first_timestamp
+                )
+                last_dt = datetime.fromisoformat(
+                    last_timestamp
+                )
+                period = format_duration(
+                    (last_dt - first_dt).total_seconds()
+                )
+            except ValueError:
+                period = (
+                    f"{first_timestamp} to {last_timestamp}"
+                )
+
+            set_value(
+                "health_samples",
+                str(len(health_rows)),
+            )
+            set_value("health_period", period)
+            set_value(
+                "health_temperature",
+                (
+                    f"{min(temperatures):.1f}–"
+                    f"{max(temperatures):.1f}°C"
+                ),
+            )
+            set_value(
+                "health_load",
+                f"{max(loads):.2f}",
+            )
+            set_value(
+                "health_camera_inactive",
+                str(camera_inactive),
+            )
+            set_value(
+                "health_active_power",
+                str(active_power_samples),
+            )
+
+            health_detail = (
+                "===== LATEST HEALTH LOG =====\n"
+                f"File: {health_path}\n"
+                f"Samples: {len(health_rows)}\n"
+                f"First: {first_timestamp}\n"
+                f"Last: {last_timestamp}\n"
+                f"Period: {period}\n"
+                f"Temperature: "
+                f"{min(temperatures):.1f} to "
+                f"{max(temperatures):.1f} C\n"
+                f"Maximum load: {max(loads):.2f}\n"
+                f"Camera inactive samples: {camera_inactive}\n"
+                f"Active power-warning samples: "
+                f"{active_power_samples}\n\n"
+                "===== LAST 20 SAMPLES =====\n"
+            )
+
+            try:
+                raw_health_lines = health_path.read_text().splitlines()
+                health_detail += "\n".join(
+                    raw_health_lines[-21:]
+                )
+            except OSError as exc:
+                health_detail += f"Could not read CSV: {exc}"
+        else:
+            for key in (
+                "health_samples",
+                "health_period",
+                "health_temperature",
+                "health_load",
+                "health_camera_inactive",
+                "health_active_power",
+            ):
+                set_value(key, "Unavailable")
+
+            health_detail = (
+                "No readable health CSV file was found."
+            )
+
+        # Current watchdog state
+        try:
+            watchdog_state_text = WATCHDOG_FILE.read_text()
+        except OSError:
+            watchdog_state_text = (
+                "No current watchdog state. This is expected "
+                "in Maintenance Mode."
+            )
+
+        service_detail = (
+            "===== CURRENT WATCHDOG STATE =====\n"
+            + watchdog_state_text
+            + "\n\n===== PREVIOUS BOOT SERVICE ACTIVITY =====\n"
+            + (
+                previous_services.strip()
+                or "No previous service records found."
+            )
+        )
+
+        power_lines = []
+
+        for line in previous_kernel.splitlines():
+            lowered = line.lower()
+
+            if any(
+                marker in lowered
+                for marker in (
+                    "undervoltage",
+                    "voltage normalised",
+                    "voltage normalized",
+                    "hailo",
+                    "vdma",
+                    "watchdog",
+                    "panic",
+                    "oom",
+                    "i/o error",
+                )
+            ):
+                power_lines.append(line)
+
+        power_detail = (
+            "===== CURRENT POWER =====\n"
+            f"Firmware status: {power_raw}\n"
+            f"Temperature: {temperature}\n\n"
+            "===== PREVIOUS BOOT POWER / HAILO =====\n"
+            + (
+                "\n".join(power_lines)
+                if power_lines
+                else "No matching power or Hailo records found."
+            )
+        )
+
+        raw_detail = (
+            previous_tail.strip()
+            or "No previous boot journal was found."
+        )
+
+        self.diagnostics_views["health"].get_buffer().set_text(
+            health_detail
+        )
+        self.diagnostics_views["services"].get_buffer().set_text(
+            service_detail
+        )
+        self.diagnostics_views["power"].get_buffer().set_text(
+            power_detail
+        )
+        self.diagnostics_views["raw"].get_buffer().set_text(
+            raw_detail
+        )
+
+        # Overall health evaluation
+        critical_issues = []
+        warnings = []
+
+        if not usb_mounted:
+            critical_issues.append(
+                "recording USB is not mounted"
+            )
+
+        if active_power:
+            critical_issues.append(
+                "a current power or throttling warning is active"
+            )
+
+        if camera_state == "failed":
+            critical_issues.append(
+                "surveillance service is failed"
+            )
+
+        if watchdog_tracebacks:
+            critical_issues.append(
+                f"{watchdog_tracebacks} watchdog traceback(s)"
+            )
+
+        if camera_restarts:
+            warnings.append(
+                f"{camera_restarts} surveillance restart(s)"
+            )
+
+        if watchdog_restarts:
+            warnings.append(
+                f"{watchdog_restarts} watchdog restart(s)"
+            )
+
+        if undervoltage_count:
+            warnings.append(
+                f"{undervoltage_count} startup undervoltage event(s)"
+            )
+
+        if hailo_warning:
+            warnings.append(
+                "a Hailo kernel warning was recorded"
+            )
+
+        if not orderly_shutdown:
+            warnings.append(
+                "orderly shutdown was not confirmed"
+            )
+
+        banner_context = (
+            self.diagnostics_banner.get_style_context()
+        )
+
+        for class_name in (
+            "diagnostics-banner-good",
+            "diagnostics-banner-warning",
+            "diagnostics-banner-error",
+        ):
+            banner_context.remove_class(class_name)
+
+        if critical_issues:
+            self.diagnostics_banner_title.set_text(
+                "ACTION REQUIRED"
+            )
+            self.diagnostics_banner_detail.set_text(
+                "; ".join(critical_issues) + "."
+            )
+            banner_context.add_class(
+                "diagnostics-banner-error"
+            )
+        elif warnings:
+            self.diagnostics_banner_title.set_text(
+                "OPERATIONAL WITH WARNINGS"
+            )
+            self.diagnostics_banner_detail.set_text(
+                "; ".join(warnings) + "."
+            )
+            banner_context.add_class(
+                "diagnostics-banner-warning"
+            )
+        else:
+            self.diagnostics_banner_title.set_text(
+                "SYSTEM HEALTHY"
+            )
+            self.diagnostics_banner_detail.set_text(
+                "No service, storage, watchdog, power, or "
+                "shutdown problems were found."
+            )
+            banner_context.add_class(
+                "diagnostics-banner-good"
+            )
+
+        updated = datetime.now().strftime(
+            "%Y-%m-%d %I:%M:%S %p"
+        )
+        self.diagnostics_updated_label.set_text(
+            f"Updated {updated}"
+        )
+
+        self.diagnostics_report_text = (
+            "AI CAMERA DIAGNOSTICS REPORT\n"
+            f"Generated: {updated}\n\n"
+            f"Overall: "
+            f"{self.diagnostics_banner_title.get_text()}\n"
+            f"{self.diagnostics_banner_detail.get_text()}\n\n"
+            + health_detail
+            + "\n\n"
+            + service_detail
+            + "\n\n"
+            + power_detail
+            + "\n\n===== RAW PREVIOUS BOOT =====\n"
+            + raw_detail
+            + "\n"
+        )
+
+    def save_diagnostics_report(self, _button) -> None:
+        if not self.diagnostics_report_text:
+            self.refresh_diagnostics()
+
+        documents = Path.home() / "Documents"
+        documents.mkdir(parents=True, exist_ok=True)
+
+        timestamp = datetime.now().strftime(
+            "%Y%m%d_%H%M%S"
+        )
+        report_path = (
+            documents
+            / f"ai-camera-diagnostics-{timestamp}.txt"
+        )
+
+        try:
+            report_path.write_text(
+                self.diagnostics_report_text
+            )
+        except OSError as exc:
+            self.message(
+                f"Could not save the diagnostics report:\n{exc}",
+                Gtk.MessageType.ERROR,
+            )
+            return
+
+        self.message(
+            f"Diagnostics report saved to:\n{report_path}",
+            Gtk.MessageType.INFO,
+        )
 
     def refresh_all(self) -> None:
         self.refresh_status()
