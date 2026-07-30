@@ -70,10 +70,24 @@ def prerequisites() -> tuple[bool, str]:
 
 
 def latest_segment_age() -> float | None:
-    files = glob.glob("/dev/shm/ai_camera_buffer/session_*/*.mkv")
-    if not files:
+    newest: float | None = None
+
+    for segment_path in glob.glob(
+        "/dev/shm/ai_camera_buffer/session_*/*.mkv"
+    ):
+        try:
+            modified = os.path.getmtime(segment_path)
+        except FileNotFoundError:
+            # The rolling buffer may delete a segment between glob()
+            # and getmtime(). That is normal and not a pipeline fault.
+            continue
+
+        if newest is None or modified > newest:
+            newest = modified
+
+    if newest is None:
         return None
-    newest = max(os.path.getmtime(path) for path in files)
+
     return max(0.0, time.time() - newest)
 
 
