@@ -13,6 +13,7 @@ from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 from gi.repository import GLib, Gdk, Gtk
 
 ROOT = Path("/mnt/ai-camera-usb/parking_surveillance")
@@ -68,31 +69,205 @@ def event_status(path: Path) -> str:
     return "protected" if path.parent == PROTECTED else "completed"
 
 
-def list_events() -> list[tuple[str, str, str, str, str]]:
+def event_metadata(path: Path) -> dict:
+    for candidate in (path / "event.json", path / "metadata.json"):
+        try:
+            value = json.loads(candidate.read_text())
+            if isinstance(value, dict):
+                return value
+        except (OSError, json.JSONDecodeError):
+            continue
+    return {}
+
+
+def parse_event_datetime(metadata: dict, path: Path) -> datetime:
+    for key in ("trigger_at", "finished_at"):
+        value = metadata.get(key)
+
+        if not value:
+            continue
+
+        try:
+            parsed = datetime.fromisoformat(
+                str(value).replace("Z", "+00:00")
+            )
+
+            if parsed.tzinfo is not None:
+                return parsed.astimezone()
+
+            return parsed
+        except ValueError:
+            continue
+
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime)
+    except OSError:
+        return datetime.now()
+
+
+def format_event_time(value: datetime) -> str:
+    now = datetime.now()
+    event_date = value.date()
+
+    if event_date == now.date():
+        prefix = "Today"
+        date_text = ""
+    elif event_date == now.date().fromordinal(now.date().toordinal() - 1):
+        prefix = "Yesterday"
+        date_text = ""
+    else:
+        prefix = ""
+        date_text = value.strftime("%b %d, %Y")
+
+    time_text = value.strftime("%I:%M %p").lstrip("0")
+
+    if prefix:
+        return f"{prefix} {time_text}"
+
+    return f"{date_text} {time_text}"
+
+
+def event_duration_seconds(metadata: dict) -> float:
+    segments = metadata.get("segments")
+
+    if isinstance(segments, list):
+        duration = sum(
+            float(segment.get("duration_seconds", 0) or 0)
+            for segment in segments
+            if isinstance(segment, dict)
+        )
+
+        if duration > 0:
+            return duration
+
+    try:
+        started = datetime.fromisoformat(
+            str(metadata.get("trigger_at", "")).replace(
+                "Z",
+                "+00:00",
+            )
+        )
+        finished = datetime.fromisoformat(
+            str(metadata.get("finished_at", "")).replace(
+                "Z",
+                "+00:00",
+            )
+        )
+        return max(0.0, (finished - started).total_seconds())
+    except ValueError:
+        return 0.0
+
+
+def format_duration(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+
+    if minutes:
+        return f"{minutes}m {secs:02d}s"
+
+    return f"{secs}s"
+
+
+def list_events() -> list[
+    tuple[str, str, str, str, str, str, str, str, str]
+]:
     rows = []
-    for category, root in (("Normal", NORMAL), ("Protected", PROTECTED)):
+
+    for category, root in (
+        ("Normal", NORMAL),
+        ("Protected", PROTECTED),
+    ):
         if not root.exists():
             continue
-        for path in root.iterdir():
-            if not path.is_dir():
+
+        for event_path in root.iterdir():
+            if not event_path.is_dir():
                 continue
-            try:
-                modified = datetime.fromtimestamp(path.stat().st_mtime).strftime(
-                    "%Y-%m-%d %I:%M:%S %p"
+
+            metadata = event_metadata(event_path)
+            event_time = parse_event_datetime(
+                metadata,
+                event_path,
+            )
+
+            duration = event_duration_seconds(metadata)
+
+            segment_count = metadata.get("segment_count")
+            if segment_count is None:
+                try:
+                    segment_count = len(
+                        list(
+                            (event_path / "segments").glob(
+                                "*.mkv"
+                            )
+                        )
+                    )
+                except OSError:
+                    segment_count = 0
+
+            video = metadata.get("video")
+            if not isinstance(video, dict):
+                video = {}
+
+            width = video.get("width")
+            height = video.get("height")
+            fps = video.get("fps")
+            codec = video.get("codec")
+
+            video_parts = []
+
+            if width and height:
+                video_parts.append(f"{width}×{height}")
+
+            if fps:
+                video_parts.append(f"{fps} FPS")
+
+            if codec:
+                video_parts.append(str(codec))
+
+            video_summary = (
+                " · ".join(video_parts)
+                if video_parts
+                else "Unknown"
+            )
+
+            status = str(
+                metadata.get(
+                    "status",
+                    event_status(event_path),
                 )
-            except OSError:
-                modified = "unknown"
+            ).replace("_", " ").title()
+
+            visible_row = (
+                format_event_time(event_time),
+                format_duration(duration),
+                category,
+                status,
+                format_size(event_size(event_path)),
+                str(event_path),
+                str(segment_count),
+                video_summary,
+                str(
+                    metadata.get(
+                        "event_id",
+                        event_path.name,
+                    )
+                ),
+            )
+
             rows.append(
                 (
-                    modified,
-                    category,
-                    event_status(path),
-                    format_size(event_size(path)),
-                    str(path),
+                    event_time.timestamp(),
+                    visible_row,
                 )
             )
+
     rows.sort(key=lambda row: row[0], reverse=True)
-    return rows
+    return [row[1] for row in rows]
 
 
 def health_summary() -> str:
@@ -299,6 +474,48 @@ class CameraControl(Gtk.Window):
                 background-image: none;
                 color: #b71c1c;
                 font-weight: bold;
+            }
+
+            .destructive-action {
+                background-image: none;
+                background-color: #c62828;
+                color: #ffffff;
+                font-weight: bold;
+            }
+
+            .recordings-title {
+                color: #263238;
+                font-size: 20px;
+                font-weight: bold;
+            }
+
+            .recordings-summary {
+                color: #607d8b;
+                font-size: 13px;
+            }
+
+            .recordings-detail-name {
+                color: #607d8b;
+                font-size: 13px;
+            }
+
+            .recordings-detail-value {
+                color: #263238;
+                font-size: 13px;
+                font-weight: bold;
+            }
+
+            .recordings-primary {
+                background-image: none;
+                background-color: #1565c0;
+                color: #ffffff;
+                font-weight: bold;
+                padding: 8px;
+            }
+
+            .recordings-empty {
+                color: #78909c;
+                font-style: italic;
             }
             """
         )
@@ -672,29 +889,294 @@ class CameraControl(Gtk.Window):
         return scroll
 
     def _events_page(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.event_store = Gtk.ListStore(str, str, str, str, str)
-        self.event_view = Gtk.TreeView(model=self.event_store)
-        for index, title in enumerate(("Time", "Category", "Status", "Size")):
-            renderer = Gtk.CellRendererText()
-            column = Gtk.TreeViewColumn(title, renderer, text=index)
-            column.set_resizable(True)
-            self.event_view.append_column(column)
-        scroll = Gtk.ScrolledWindow()
-        scroll.add(self.event_view)
-        box.pack_start(scroll, True, True, 0)
+        page = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+        )
+        page.set_border_width(14)
+        page.get_style_context().add_class("status-page")
 
-        controls = Gtk.Box(spacing=8)
-        box.pack_start(controls, False, False, 0)
-        for label, callback in (
-            ("Refresh", self.refresh_events),
-            ("Play Selected", self.play_selected),
-            ("Open Folder", self.open_selected),
+        # Header
+        header = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=16,
+        )
+        page.pack_start(header, False, False, 0)
+
+        header_text = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=3,
+        )
+        header.pack_start(header_text, True, True, 0)
+
+        title = Gtk.Label(label="Recordings", xalign=0)
+        title.get_style_context().add_class(
+            "recordings-title"
+        )
+        header_text.pack_start(title, False, False, 0)
+
+        self.recordings_count_label = Gtk.Label(
+            label="Checking recording library...",
+            xalign=0,
+        )
+        self.recordings_count_label.get_style_context().add_class(
+            "recordings-summary"
+        )
+        header_text.pack_start(
+            self.recordings_count_label,
+            False,
+            False,
+            0,
+        )
+
+        self.recordings_latest_label = Gtk.Label(
+            label="",
+            xalign=0,
+        )
+        self.recordings_latest_label.get_style_context().add_class(
+            "recordings-summary"
+        )
+        header_text.pack_start(
+            self.recordings_latest_label,
+            False,
+            False,
+            0,
+        )
+
+        refresh = Gtk.Button(label="Refresh")
+        refresh.set_size_request(120, 38)
+        refresh.connect("clicked", self.refresh_events)
+        header.pack_end(refresh, False, False, 0)
+
+        # Recording table
+        table_frame = Gtk.Frame()
+        table_frame.set_shadow_type(Gtk.ShadowType.NONE)
+        table_frame.get_style_context().add_class("status-card")
+        page.pack_start(table_frame, True, True, 0)
+
+        table_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=0,
+        )
+        table_box.set_border_width(1)
+        table_frame.add(table_box)
+
+        self.event_store = Gtk.ListStore(
+            str,  # Display time
+            str,  # Duration
+            str,  # Category
+            str,  # Status
+            str,  # Size
+            str,  # Path
+            str,  # Segment count
+            str,  # Video summary
+            str,  # Event ID
+        )
+
+        self.event_view = Gtk.TreeView(
+            model=self.event_store
+        )
+        self.event_view.set_headers_visible(True)
+        self.event_view.set_enable_search(True)
+        self.event_view.set_search_column(0)
+
+        columns = (
+            ("Date & Time", 0, 260),
+            ("Duration", 1, 110),
+            ("Type", 2, 100),
+            ("Status", 3, 120),
+            ("Size", 4, 100),
+        )
+
+        for title_text, index, width in columns:
+            renderer = Gtk.CellRendererText()
+            renderer.set_property("ypad", 8)
+
+            if index == 3:
+                renderer.set_property("weight", 600)
+
+            column = Gtk.TreeViewColumn(
+                title_text,
+                renderer,
+                text=index,
+            )
+            column.set_resizable(True)
+            column.set_min_width(width)
+
+            if index == 0:
+                column.set_expand(True)
+
+            self.event_view.append_column(column)
+
+        selection = self.event_view.get_selection()
+        selection.set_mode(Gtk.SelectionMode.SINGLE)
+        selection.connect(
+            "changed",
+            self.on_event_selection_changed,
+        )
+
+        self.event_view.connect(
+            "row-activated",
+            self.on_event_row_activated,
+        )
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(
+            Gtk.PolicyType.AUTOMATIC,
+            Gtk.PolicyType.AUTOMATIC,
+        )
+        scroll.add(self.event_view)
+        table_box.pack_start(scroll, True, True, 0)
+
+        # Selected recording information
+        detail_frame = Gtk.Frame()
+        detail_frame.set_shadow_type(Gtk.ShadowType.NONE)
+        detail_frame.get_style_context().add_class(
+            "status-card"
+        )
+        page.pack_start(detail_frame, False, False, 0)
+
+        detail_content = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+        )
+        detail_content.set_border_width(14)
+        detail_frame.add(detail_content)
+
+        detail_title = Gtk.Label(
+            label="SELECTED RECORDING",
+            xalign=0,
+        )
+        detail_title.get_style_context().add_class(
+            "section-title"
+        )
+        detail_content.pack_start(
+            detail_title,
+            False,
+            False,
+            0,
+        )
+
+        detail_grid = Gtk.Grid(
+            column_spacing=18,
+            row_spacing=8,
+        )
+        detail_content.pack_start(
+            detail_grid,
+            False,
+            False,
+            0,
+        )
+
+        self.event_detail_labels = {}
+
+        detail_fields = (
+            ("Recorded", "recorded"),
+            ("Duration", "duration"),
+            ("Segments", "segments"),
+            ("Video", "video"),
+            ("Type / status", "status"),
+            ("Event ID", "event_id"),
+        )
+
+        for index, (label_text, key) in enumerate(
+            detail_fields
         ):
-            button = Gtk.Button(label=label)
+            row = index % 3
+            group = index // 3
+            column_offset = group * 2
+
+            name = Gtk.Label(
+                label=label_text,
+                xalign=0,
+            )
+            name.get_style_context().add_class(
+                "recordings-detail-name"
+            )
+
+            value = Gtk.Label(
+                label="No recording selected",
+                xalign=0,
+            )
+            value.set_selectable(True)
+            value.set_ellipsize(3)
+            value.get_style_context().add_class(
+                "recordings-detail-value"
+            )
+
+            detail_grid.attach(
+                name,
+                column_offset,
+                row,
+                1,
+                1,
+            )
+            detail_grid.attach(
+                value,
+                column_offset + 1,
+                row,
+                1,
+                1,
+            )
+
+            self.event_detail_labels[key] = value
+
+        action_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+        )
+        detail_content.pack_start(
+            action_row,
+            False,
+            False,
+            0,
+        )
+
+        self.event_action_buttons = {}
+
+        for label_text, key, callback in (
+            (
+                "Play Recording",
+                "play",
+                self.play_selected,
+            ),
+            (
+                "Open Folder",
+                "open",
+                self.open_selected,
+            ),
+            (
+                "Delete Recording",
+                "delete",
+                self.delete_selected,
+            ),
+        ):
+            button = Gtk.Button(label=label_text)
+            button.set_size_request(170, 40)
+            button.set_sensitive(False)
             button.connect("clicked", callback)
-            controls.pack_start(button, False, False, 0)
-        return box
+
+            if key == "play":
+                button.get_style_context().add_class(
+                    "recordings-primary"
+                )
+            elif key == "delete":
+                button.get_style_context().add_class(
+                    "danger-action"
+                )
+                button.get_style_context().add_class(
+                    "destructive-action"
+                )
+
+            action_row.pack_start(
+                button,
+                False,
+                False,
+                0,
+            )
+            self.event_action_buttons[key] = button
+
+        return page
 
     def _diagnostics_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -707,33 +1189,258 @@ class CameraControl(Gtk.Window):
         box.pack_start(scroll, True, True, 0)
         return box
 
-    def selected_event(self) -> Path | None:
-        model, selected = self.event_view.get_selection().get_selected()
+    def on_event_selection_changed(
+        self,
+        selection,
+    ) -> None:
+        model, selected = selection.get_selected()
+
         if selected is None:
-            self.message("Select an event first.", Gtk.MessageType.INFO)
+            values = {
+                "recorded": "No recording selected",
+                "duration": "—",
+                "segments": "—",
+                "video": "—",
+                "status": "—",
+                "event_id": "—",
+            }
+
+            for key, value in values.items():
+                self.event_detail_labels[key].set_text(value)
+
+            self.event_action_buttons["play"].set_sensitive(
+                False
+            )
+            self.event_action_buttons["open"].set_sensitive(
+                False
+            )
+            self.event_action_buttons["delete"].set_sensitive(
+                False
+            )
+            return
+
+        values = {
+            "recorded": model[selected][0],
+            "duration": model[selected][1],
+            "segments": model[selected][6],
+            "video": model[selected][7],
+            "status": (
+                f"{model[selected][2]} · "
+                f"{model[selected][3]}"
+            ),
+            "event_id": model[selected][8],
+        }
+
+        for key, value in values.items():
+            self.event_detail_labels[key].set_text(value)
+
+        event_path = model[selected][5]
+        self.event_detail_labels["event_id"].set_tooltip_text(
+            event_path
+        )
+
+        self.event_action_buttons["play"].set_sensitive(
+            True
+        )
+        self.event_action_buttons["open"].set_sensitive(
+            True
+        )
+        self.event_action_buttons["delete"].set_sensitive(
+            True
+        )
+
+    def on_event_row_activated(
+        self,
+        _view,
+        _tree_path,
+        _column,
+    ) -> None:
+        self.play_selected(None)
+
+    def selected_event(
+        self,
+        show_message: bool = True,
+    ) -> Path | None:
+        model, selected = (
+            self.event_view.get_selection().get_selected()
+        )
+
+        if selected is None:
+            if show_message:
+                self.message(
+                    "Select a recording first.",
+                    Gtk.MessageType.INFO,
+                )
             return None
-        return Path(model[selected][4])
+
+        return Path(model[selected][5])
 
     def play_selected(self, _button) -> None:
-        path = self.selected_event()
-        if path is None:
+        event_path = self.selected_event()
+
+        if event_path is None:
             return
-        segments = sorted((path / "segments").glob("*.mkv"))
-        if not segments:
-            self.message("No MKV segments were found in this event.", Gtk.MessageType.ERROR)
-            return
+
+        playlist_candidates = (
+            event_path / "event.m3u",
+            event_path / "event.m3u8",
+        )
+
+        playlist = next(
+            (
+                candidate
+                for candidate in playlist_candidates
+                if candidate.is_file()
+            ),
+            None,
+        )
+
+        if playlist is None:
+            segments = sorted(
+                (event_path / "segments").glob("*.mkv")
+            )
+
+            if not segments:
+                self.message(
+                    "No MKV segments were found in this recording.",
+                    Gtk.MessageType.ERROR,
+                )
+                return
+
+            playlist = (
+                Path(tempfile.gettempdir())
+                / "ai-camera-selected-event.m3u"
+            )
+            playlist.write_text(
+                "#EXTM3U\n"
+                + "\n".join(
+                    str(item)
+                    for item in segments
+                )
+                + "\n"
+            )
+
         vlc = shutil.which("vlc") or shutil.which("cvlc")
+
         if not vlc:
-            self.message("VLC is not installed.", Gtk.MessageType.ERROR)
+            self.message(
+                "VLC is not installed.",
+                Gtk.MessageType.ERROR,
+            )
             return
-        playlist = Path(tempfile.gettempdir()) / "ai-camera-selected-event.m3u"
-        playlist.write_text("#EXTM3U\n" + "\n".join(str(item) for item in segments) + "\n")
-        subprocess.Popen([vlc, "--avcodec-hw=none", "--playlist-autostart", str(playlist)])
+
+        subprocess.Popen(
+            [
+                vlc,
+                "--avcodec-hw=none",
+                "--playlist-autostart",
+                str(playlist),
+            ]
+        )
 
     def open_selected(self, _button) -> None:
-        path = self.selected_event()
-        if path is not None:
-            subprocess.Popen(["xdg-open", str(path)])
+        event_path = self.selected_event()
+
+        if event_path is not None:
+            subprocess.Popen(
+                ["xdg-open", str(event_path)]
+            )
+
+    def delete_selected(self, _button) -> None:
+        model, selected = (
+            self.event_view.get_selection().get_selected()
+        )
+
+        if selected is None:
+            self.message(
+                "Select a recording first.",
+                Gtk.MessageType.INFO,
+            )
+            return
+
+        event_path = Path(model[selected][5])
+
+        try:
+            resolved_path = event_path.resolve()
+            allowed_roots = {
+                NORMAL.resolve(),
+                PROTECTED.resolve(),
+            }
+        except OSError as exc:
+            self.message(
+                f"Could not validate the recording path: {exc}",
+                Gtk.MessageType.ERROR,
+            )
+            return
+
+        # Only permit deletion of a direct child of the configured
+        # Normal or Protected recording directories.
+        if (
+            resolved_path.parent not in allowed_roots
+            or not resolved_path.is_dir()
+        ):
+            self.message(
+                "Deletion blocked because the selected path is not "
+                "a valid recording directory.",
+                Gtk.MessageType.ERROR,
+            )
+            return
+
+        recorded = model[selected][0]
+        duration = model[selected][1]
+        size = model[selected][4]
+        event_id = model[selected][8]
+
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.CANCEL,
+            text="Delete this recording permanently?",
+        )
+        dialog.format_secondary_text(
+            f"{event_id}\n"
+            f"Recorded: {recorded}\n"
+            f"Duration: {duration}\n"
+            f"Size: {size}\n\n"
+            "All video segments, metadata, and the playlist will be "
+            "removed. This action cannot be undone."
+        )
+
+        dialog.add_button(
+            "Delete Permanently",
+            Gtk.ResponseType.OK,
+        )
+
+        delete_button = dialog.get_widget_for_response(
+            Gtk.ResponseType.OK
+        )
+        if delete_button is not None:
+            delete_button.get_style_context().add_class(
+                "destructive-action"
+            )
+
+        response = dialog.run()
+        dialog.destroy()
+
+        if response != Gtk.ResponseType.OK:
+            return
+
+        try:
+            shutil.rmtree(resolved_path)
+        except OSError as exc:
+            self.message(
+                f"Could not delete the recording:\n{exc}",
+                Gtk.MessageType.ERROR,
+            )
+            return
+
+        self.refresh_events()
+
+        self.message(
+            f"Recording deleted:\n{event_id}",
+            Gtk.MessageType.INFO,
+        )
 
     def on_action(self, _button, action: str) -> None:
         if action in {"reboot", "poweroff", "prepare-field"}:
@@ -1249,9 +1956,67 @@ class CameraControl(Gtk.Window):
         return True
 
     def refresh_events(self, _button=None) -> None:
+        selected_path = None
+        selection = self.event_view.get_selection()
+        model, selected = selection.get_selected()
+
+        if selected is not None:
+            selected_path = model[selected][5]
+
+        rows = list_events()
         self.event_store.clear()
-        for row in list_events():
+
+        total_size = 0
+
+        for row in rows:
             self.event_store.append(row)
+            total_size += event_size(Path(row[5]))
+
+        count = len(rows)
+        noun = "recording" if count == 1 else "recordings"
+
+        self.recordings_count_label.set_text(
+            f"{count} {noun} · {format_size(total_size)} used"
+        )
+
+        if rows:
+            self.recordings_latest_label.set_text(
+                f"Latest recording: {rows[0][0]}"
+            )
+        else:
+            self.recordings_latest_label.set_text(
+                "No completed recordings found."
+            )
+
+        selected_iter = None
+        iterator = self.event_store.get_iter_first()
+
+        while iterator is not None:
+            if (
+                selected_path is not None
+                and self.event_store[iterator][5]
+                == selected_path
+            ):
+                selected_iter = iterator
+                break
+
+            iterator = self.event_store.iter_next(iterator)
+
+        if selected_iter is None:
+            selected_iter = self.event_store.get_iter_first()
+
+        if selected_iter is not None:
+            selection.select_iter(selected_iter)
+            self.event_view.scroll_to_cell(
+                self.event_store.get_path(selected_iter),
+                None,
+                False,
+                0,
+                0,
+            )
+        else:
+            selection.unselect_all()
+            self.on_event_selection_changed(selection)
 
     def refresh_diagnostics(self, _button=None) -> None:
         journal = command(
