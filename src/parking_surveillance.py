@@ -51,6 +51,23 @@ from hailo_apps.python.pipeline_apps.detection.detection_pipeline import (
 )
 
 
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(os.environ.get(name, str(default))))
+    except ValueError:
+        return max(minimum, default)
+
+
+CAPTURE_WIDTH = _env_int("AI_CAMERA_CAPTURE_WIDTH", 1280)
+CAPTURE_HEIGHT = _env_int("AI_CAMERA_CAPTURE_HEIGHT", 720)
+ENCODER_THREADS = _env_int("AI_CAMERA_ENCODER_THREADS", 2)
+IDLE_INFERENCE_FPS = min(FPS, _env_int("AI_CAMERA_IDLE_INFERENCE_FPS", 2))
+CANDIDATE_INFERENCE_FPS = min(
+    FPS, _env_int("AI_CAMERA_CANDIDATE_INFERENCE_FPS", FPS)
+)
+EVENT_INFERENCE_FPS = min(FPS, _env_int("AI_CAMERA_EVENT_INFERENCE_FPS", 3))
+
+
 class ParkingSurveillanceData(app_callback_class):
     def __init__(self, event_store: EventStore) -> None:
         super().__init__()
@@ -61,6 +78,20 @@ class ParkingSurveillanceData(app_callback_class):
             gone_seconds=PERSON_GONE_SECONDS,
             sample_interval_seconds=DETECTION_LOG_INTERVAL_SECONDS,
         )
+        self._inference_rate_callback = None
+        self._requested_inference_fps = IDLE_INFERENCE_FPS
+
+    def set_inference_rate_callback(self, callback) -> None:
+        self._inference_rate_callback = callback
+        callback(self._requested_inference_fps)
+
+    def request_inference_rate(self, fps: int) -> None:
+        fps = max(1, min(FPS, int(fps)))
+        if fps == self._requested_inference_fps:
+            return
+        self._requested_inference_fps = fps
+        if self._inference_rate_callback is not None:
+            self._inference_rate_callback(fps)
 
 
 def _detection_detail(detection: Any) -> dict[str, Any]:
@@ -108,6 +139,15 @@ def app_callback(element, buffer, user_data: ParkingSurveillanceData):
         now=now,
         detection_details=person_details,
     )
+
+    has_candidate = any(value >= PERSON_CONFIDENCE for value in confidences)
+    if user_data.detection_gate.confirmed:
+        user_data.request_inference_rate(EVENT_INFERENCE_FPS)
+    elif has_candidate:
+        user_data.request_inference_rate(CANDIDATE_INFERENCE_FPS)
+    else:
+        user_data.request_inference_rate(IDLE_INFERENCE_FPS)
+
     for transition in transitions:
         user_data.event_store.submit_transition(transition)
         if transition.kind == "person_started":
@@ -137,20 +177,37 @@ class ParkingSurveillanceApp(GStreamerDetectionApp):
         self._segment_lock = threading.Lock()
         self._current_segment: dict[str, Any] | None = None
         self._connected_sink_id: int | None = None
+        self._inference_rate_element = None
         super().__init__(app_callback, user_data)
+        self.batch_size = _env_int(
+            "AI_CAMERA_HAILO_BATCH_SIZE", int(self.batch_size), minimum=1
+        )
 
     def get_pipeline_string(self):
         source_pipeline = self.get_source_pipeline(
-            video_width=WIDTH,
-            video_height=HEIGHT,
+            video_width=CAPTURE_WIDTH,
+            video_height=CAPTURE_HEIGHT,
             frame_rate=FPS,
+            sync=True,
+        )
+
+        # The installed Hailo USB-camera helper hardcodes MJPEG capture
+        # to 30 FPS. Replace that source cap so AI_CAMERA_FPS controls
+        # the camera, decoding, inference, and recording rates.
+        source_pipeline = source_pipeline.replace(
+            "image/jpeg, framerate=30/1",
+            f"image/jpeg, framerate={FPS}/1",
         )
 
         detection_pipeline = INFERENCE_PIPELINE(
             hef_path=self.hef_path,
             post_process_so=self.post_process_so,
             post_function_name=self.post_function_name,
-            batch_size=self.batch_size,
+            batch_size=_env_int(
+                "AI_CAMERA_HAILO_BATCH_SIZE",
+                int(self.batch_size),
+                minimum=1,
+            ),
             config_json=self.labels_json,
             additional_params=self.thresholds_str,
         )
@@ -169,7 +226,7 @@ class ParkingSurveillanceApp(GStreamerDetectionApp):
             "queue name=parking_encoder_q leaky=no "
             "max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! "
             f"openh264enc bitrate={BITRATE} rate-control=bitrate "
-            f"multi-thread=4 gop-size={FPS} enable-frame-skip=false ! "
+            f"multi-thread={ENCODER_THREADS} gop-size={FPS} enable-frame-skip=false ! "
             "h264parse config-interval=-1 ! "
             "splitmuxsink name=parking_ram_sink "
             "muxer-factory=matroskamux "
@@ -179,12 +236,24 @@ class ParkingSurveillanceApp(GStreamerDetectionApp):
             "async-finalize=true"
         )
 
+        # Recording stays at the configured camera FPS while the Hailo branch
+        # dynamically changes between idle, candidate, and active-event rates.
         pipeline = (
             f"{source_pipeline} ! "
+            "videoscale name=parking_output_scale n-threads=1 qos=false ! "
+            f"video/x-raw,width={WIDTH},height={HEIGHT} ! "
+            "tee name=parking_source_tee "
+            "parking_source_tee. ! queue name=parking_record_branch_q "
+            "leaky=no max-size-buffers=5 max-size-bytes=0 max-size-time=0 ! "
+            f"{recording_pipeline} "
+            "parking_source_tee. ! queue name=parking_inference_branch_q "
+            "leaky=downstream max-size-buffers=2 max-size-bytes=0 max-size-time=0 ! "
+            "videorate name=parking_inference_videorate drop-only=true "
+            f"max-rate={IDLE_INFERENCE_FPS} ! "
             f"{detection_wrapper} ! "
             f"{tracker_pipeline} ! "
             f"{callback_pipeline} ! "
-            f"{recording_pipeline}"
+            "fakesink name=parking_detection_sink sync=false async=false"
         )
 
         print("\n--- Parking surveillance pipeline ---")
@@ -211,7 +280,23 @@ class ParkingSurveillanceApp(GStreamerDetectionApp):
             return
         sink.connect("format-location", self.on_format_location)
         self._connected_sink_id = sink_identity
+
+        rate_element = self.pipeline.get_by_name("parking_inference_videorate")
+        if rate_element is None:
+            raise RuntimeError("parking_inference_videorate not found")
+        self._inference_rate_element = rate_element
+        self.user_data.set_inference_rate_callback(self.set_inference_rate)
         print("Connected RAM splitmuxsink callback")
+
+    def set_inference_rate(self, fps: int) -> None:
+        if self._inference_rate_element is None:
+            return
+        fps = max(1, min(FPS, int(fps)))
+        current = int(self._inference_rate_element.get_property("max-rate"))
+        if current == fps:
+            return
+        self._inference_rate_element.set_property("max-rate", fps)
+        print(f"Inference rate changed: {current} -> {fps} FPS")
 
     def on_format_location(self, splitmux, fragment_id: int):
         now = time.time()

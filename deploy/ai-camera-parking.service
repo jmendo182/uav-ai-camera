@@ -1,15 +1,19 @@
 [Unit]
 Description=AI Camera parked-car surveillance
 After=local-fs.target
+RequiresMountsFor=/mnt/ai-camera-usb
 
 [Service]
 Type=simple
 User=jmendo182
+Group=jmendo182
 WorkingDirectory=/home/jmendo182/ai_camera
+Environment=AI_CAMERA_INPUT=/dev/video0
 ExecStart=/home/jmendo182/ai_camera/scripts/start_parking_surveillance.sh
-Restart=on-failure
+Restart=always
 RestartSec=5
-TimeoutStopSec=20
+KillSignal=SIGINT
+TimeoutStopSec=45
 
 [Install]
 WantedBy=multi-user.target
