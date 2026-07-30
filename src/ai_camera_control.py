@@ -334,43 +334,47 @@ class CameraControl(Gtk.Window):
             }
 
             .status-header {
-                background-color: #263238;
-                border-radius: 8px;
+                background-color: transparent;
             }
 
             .header-title {
-                color: #ffffff;
-                font-size: 23px;
+                color: #263238;
+                font-size: 20px;
                 font-weight: bold;
             }
 
             .header-subtitle {
-                color: #cfd8dc;
+                color: #607d8b;
                 font-size: 13px;
             }
 
             .updated-label {
-                color: #b0bec5;
+                color: #78909c;
                 font-size: 11px;
             }
 
             .mode-badge {
-                color: #ffffff;
                 font-weight: bold;
-                border-radius: 14px;
-                padding: 6px 12px;
+                border-radius: 10px;
+                padding: 5px 10px;
             }
 
             .mode-maintenance {
-                background-color: #1565c0;
+                color: #1565c0;
+                background-color: #e3f2fd;
+                border: 1px solid #90caf9;
             }
 
             .mode-field {
-                background-color: #2e7d32;
+                color: #2e7d32;
+                background-color: #e8f5e9;
+                border: 1px solid #a5d6a7;
             }
 
             .mode-unknown {
-                background-color: #616161;
+                color: #455a64;
+                background-color: #eceff1;
+                border: 1px solid #b0bec5;
             }
 
             .status-card {
@@ -578,32 +582,19 @@ class CameraControl(Gtk.Window):
         self._css_provider = provider
 
     def _status_page(self):
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(
-            Gtk.PolicyType.AUTOMATIC,
-            Gtk.PolicyType.AUTOMATIC,
-        )
-
         page = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=14,
+            spacing=12,
         )
         page.set_border_width(14)
         page.get_style_context().add_class("status-page")
-        scroll.add(page)
 
         # Header
-        header_frame = Gtk.Frame()
-        header_frame.set_shadow_type(Gtk.ShadowType.NONE)
-        header_frame.get_style_context().add_class("status-header")
-
         header = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=18,
+            spacing=16,
         )
-        header.set_border_width(18)
-        header_frame.add(header)
-        page.pack_start(header_frame, False, False, 0)
+        page.pack_start(header, False, False, 0)
 
         header_text = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
@@ -875,13 +866,13 @@ class CameraControl(Gtk.Window):
             ("Restart Surveillance", "restart"),
         ):
             button = Gtk.Button(label=label)
-            button.set_size_request(-1, 42)
+            button.set_size_request(175, 40)
             button.connect("clicked", self.on_action, action)
             surveillance_group.add_widget(button)
             surveillance_buttons.pack_start(
                 button,
-                True,
-                True,
+                False,
+                False,
                 0,
             )
             self.action_buttons[action] = button
@@ -893,7 +884,8 @@ class CameraControl(Gtk.Window):
         field_button = Gtk.Button(
             label="Prepare for Field Deployment"
         )
-        field_button.set_size_request(-1, 46)
+        field_button.set_size_request(270, 40)
+        field_button.set_halign(Gtk.Align.START)
         field_button.connect(
             "clicked",
             self.on_action,
@@ -933,7 +925,7 @@ class CameraControl(Gtk.Window):
             power_row.pack_start(button, False, False, 0)
             self.action_buttons[action] = button
 
-        return scroll
+        return page
 
     def _events_page(self):
         page = Gtk.Box(
@@ -1254,8 +1246,8 @@ class CameraControl(Gtk.Window):
 
         subtitle = Gtk.Label(
             label=(
-                "Current system state and the most recent "
-                "Field Mode boot"
+                "Current system state and the immediately "
+                "previous boot"
             ),
             xalign=0,
         )
@@ -1431,7 +1423,7 @@ class CameraControl(Gtk.Window):
 
         cards.pack_start(
             make_summary_card(
-                "PREVIOUS FIELD BOOT",
+                "PREVIOUS BOOT",
                 (
                     ("Boot mode", "previous_mode"),
                     ("Camera restarts", "previous_camera_restarts"),
@@ -1951,30 +1943,23 @@ class CameraControl(Gtk.Window):
         ):
             badge_context.remove_class(class_name)
 
+        self.mode_title.set_text("Status")
+
         if mode == "maintenance":
-            self.mode_title.set_text(
-                "AI Camera — Maintenance Mode"
-            )
             self.mode_subtitle.set_text(
-                "Ready for review, diagnostics, and controlled testing"
+                "Maintenance Mode · Review, diagnostics, and controlled testing"
             )
             self.mode_badge.set_text("MAINTENANCE MODE")
             badge_context.add_class("mode-maintenance")
         elif mode == "field":
-            self.mode_title.set_text(
-                "AI Camera — Field Mode"
-            )
             self.mode_subtitle.set_text(
-                "Unattended surveillance is expected to be running"
+                "Field Mode · Unattended surveillance is expected to be running"
             )
             self.mode_badge.set_text("FIELD MODE")
             badge_context.add_class("mode-field")
         else:
-            self.mode_title.set_text(
-                "AI Camera — Mode Unknown"
-            )
             self.mode_subtitle.set_text(
-                "The boot-mode selector has not reported a mode"
+                "Operating mode has not been reported"
             )
             self.mode_badge.set_text("MODE UNKNOWN")
             badge_context.add_class("mode-unknown")
@@ -2450,6 +2435,17 @@ class CameraControl(Gtk.Window):
             "short-iso",
         ).stdout
 
+        previous_display = command(
+            "journalctl",
+            "-b",
+            "-1",
+            "-u",
+            "display-manager.service",
+            "--no-pager",
+            "-o",
+            "short-iso",
+        ).stdout
+
         previous_kernel = command(
             "journalctl",
             "-b",
@@ -2473,6 +2469,7 @@ class CameraControl(Gtk.Window):
 
         mode_lower = previous_mode_log.lower()
         services_lower = previous_services.lower()
+        display_lower = previous_display.lower()
 
         field_markers = (
             "no hdmi monitor: selecting 5v/3a field mode",
@@ -2485,6 +2482,23 @@ class CameraControl(Gtk.Window):
             "selecting maintenance mode",
         )
 
+        field_services_started = (
+            "started ai-camera-parking.service"
+            in services_lower
+            and "started ai-camera-field-watchdog.service"
+            in services_lower
+        )
+
+        display_manager_started = any(
+            marker in display_lower
+            for marker in (
+                "started display-manager.service",
+                "started lightdm.service",
+                "started light display manager",
+                "active: active",
+            )
+        )
+
         if any(marker in mode_lower for marker in field_markers):
             previous_mode = "Field"
         elif any(
@@ -2492,16 +2506,12 @@ class CameraControl(Gtk.Window):
             for marker in maintenance_markers
         ):
             previous_mode = "Maintenance"
-        elif (
-            "started ai-camera-parking.service"
-            in services_lower
-            and "started ai-camera-field-watchdog.service"
-            in services_lower
-        ):
-            # Field Mode starts both surveillance and the field
-            # watchdog. This provides a reliable fallback when the
-            # selector's informational message is absent.
+        elif field_services_started:
             previous_mode = "Field"
+        elif display_manager_started:
+            # Maintenance Mode starts the graphical display manager
+            # and intentionally leaves field services stopped.
+            previous_mode = "Maintenance"
         else:
             previous_mode = "Unknown"
 
