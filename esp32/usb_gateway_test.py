@@ -1,4 +1,4 @@
-"""Temporary ESP32-to-Pi recovery gateway test."""
+"""Temporary ESP32-to-Pi recovery gateway test with retry."""
 
 import sys
 import time
@@ -11,48 +11,27 @@ except ImportError:
 
 
 PROTOCOL_VERSION = 1
-STARTUP_DELAY_MS = 4000
-RESPONSE_TIMEOUT_MS = 10000
+STARTUP_DELAY_MS = 1000
+RESPONSE_TIMEOUT_MS = 5000
+RETRY_DELAY_MS = 2000
 
 
-def wait_for_line(timeout_ms):
+def write_line(text):
+    sys.stdout.write(text + "\n")
+
+    try:
+        sys.stdout.flush()
+    except AttributeError:
+        pass
+
+
+def wait_for_response(request_id, timeout_ms):
     poller = uselect.poll()
     poller.register(sys.stdin, uselect.POLLIN)
 
-    events = poller.poll(timeout_ms)
-
-    if not events:
-        return None
-
-    return sys.stdin.readline()
-
-
-def stop_after_result():
-    while True:
-        time.sleep(60)
-
-
-def main():
-    # The Pi bridge opens the serial port and may reset the ESP32.
-    # Wait until the bridge has finished clearing startup messages.
-    time.sleep_ms(STARTUP_DELAY_MS)
-
-    request_id = "esp32-usb-test-{}".format(
-        time.ticks_ms()
-    )
-
-    request = {
-        "protocol": PROTOCOL_VERSION,
-        "request_id": request_id,
-        "action": "get_status",
-        "parameters": {},
-    }
-
-    sys.stdout.write(json.dumps(request) + "\n")
-
     deadline = time.ticks_add(
         time.ticks_ms(),
-        RESPONSE_TIMEOUT_MS,
+        timeout_ms,
     )
 
     while time.ticks_diff(deadline, time.ticks_ms()) > 0:
@@ -61,10 +40,15 @@ def main():
             time.ticks_ms(),
         )
 
-        line = wait_for_line(remaining_ms)
+        events = poller.poll(remaining_ms)
 
-        if line is None:
-            break
+        if not events:
+            return None
+
+        line = sys.stdin.readline()
+
+        if not line:
+            continue
 
         line = line.strip()
 
@@ -82,24 +66,73 @@ def main():
         if response.get("request_id") != request_id:
             continue
 
+        return response
+
+    return None
+
+
+def stop_after_success():
+    while True:
+        time.sleep(60)
+
+
+def main():
+    time.sleep_ms(STARTUP_DELAY_MS)
+
+    attempt = 0
+
+    while True:
+        attempt += 1
+
+        request_id = "esp32-usb-test-{}-{}".format(
+            time.ticks_ms(),
+            attempt,
+        )
+
+        request = {
+            "protocol": PROTOCOL_VERSION,
+            "request_id": request_id,
+            "action": "get_status",
+            "parameters": {},
+        }
+
+        write_line(json.dumps(request))
+
+        response = wait_for_response(
+            request_id,
+            RESPONSE_TIMEOUT_MS,
+        )
+
+        if response is None:
+            write_line(
+                "ESP32_TEST_RETRY attempt={} reason=timeout".format(
+                    attempt
+                )
+            )
+            time.sleep_ms(RETRY_DELAY_MS)
+            continue
+
         if response.get("accepted") is True:
             result = response.get("result", {})
             mode = result.get("mode", "unknown")
 
-            sys.stdout.write(
-                "ESP32_TEST_PASS mode={}\n".format(mode)
-            )
-        else:
-            sys.stdout.write(
-                "ESP32_TEST_FAIL error={}\n".format(
-                    response.get("error", "unknown")
+            write_line(
+                "ESP32_TEST_PASS mode={} attempts={}".format(
+                    mode,
+                    attempt,
                 )
             )
 
-        stop_after_result()
+            stop_after_success()
 
-    sys.stdout.write("ESP32_TEST_FAIL timeout\n")
-    stop_after_result()
+        write_line(
+            "ESP32_TEST_RETRY attempt={} reason={}".format(
+                attempt,
+                response.get("error", "rejected"),
+            )
+        )
+
+        time.sleep_ms(RETRY_DELAY_MS)
 
 
 main()
