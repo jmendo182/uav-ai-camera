@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import socket
 import sys
@@ -39,11 +40,34 @@ def receive_line(connection: socket.socket) -> bytes:
     return bytes(data)
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Send an allowlisted request "
+            "to the local recovery agent."
+        )
+    )
+
+    parser.add_argument(
+        "action",
+        nargs="?",
+        default="get_status",
+        choices=(
+            "get_status",
+            "restart_surveillance",
+        ),
+    )
+
+    return parser.parse_args()
+
+
 def main() -> int:
+    args = parse_args()
+
     request = {
         "protocol": PROTOCOL_VERSION,
         "request_id": str(uuid.uuid4()),
-        "action": "get_status",
+        "action": args.action,
         "parameters": {},
     }
 

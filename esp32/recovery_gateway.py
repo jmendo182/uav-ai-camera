@@ -1,12 +1,13 @@
 """AI Camera BLE recovery gateway.
 
-Stage 4A security boundary:
+Security boundary:
 - BLE peripheral only
 - One connected client
-- get_status only
+- HMAC-authenticated requests
+- Fixed allowlisted actions only
 - No shell access
-- No service-control actions
-- Bounded requests and responses
+- No arbitrary service names
+- No remote boot-mode switching
 """
 
 import os
@@ -41,6 +42,7 @@ RESPONSE_UUID = "7f0a1002-5f6b-4d3f-9a31-11f5d4c10000"
 CHALLENGE_UUID = "7f0a1003-5f6b-4d3f-9a31-11f5d4c10000"
 
 OPCODE_GET_STATUS = 1
+OPCODE_RESTART_SURVEILLANCE = 2
 
 REQUEST_LENGTH_BYTES = (
     HEADER_BYTES
@@ -409,7 +411,10 @@ class RecoveryGateway:
                 False,
             )
 
-        if opcode != OPCODE_GET_STATUS:
+        if opcode not in (
+            OPCODE_GET_STATUS,
+            OPCODE_RESTART_SURVEILLANCE,
+        ):
             return (
                 message_id,
                 None,
@@ -536,7 +541,11 @@ class RecoveryGateway:
 
         return None
 
-    def _forward_get_status(self, message_id):
+    def _forward_action(
+        self,
+        message_id,
+        action,
+    ):
         request_id = "ble-{}-{}".format(
             message_id,
             time.ticks_ms(),
@@ -545,7 +554,7 @@ class RecoveryGateway:
         request = {
             "protocol": PROTOCOL_VERSION,
             "request_id": request_id,
-            "action": "get_status",
+            "action": action,
             "parameters": {},
         }
 
@@ -720,24 +729,29 @@ class RecoveryGateway:
         self._record_auth_success()
 
         if opcode == OPCODE_GET_STATUS:
-            response = self._forward_get_status(
-                message_id
-            )
-
+            action = "get_status"
+        elif opcode == OPCODE_RESTART_SURVEILLANCE:
+            action = "restart_surveillance"
+        else:
             self._send_response(
                 connection_handle,
                 message_id,
-                response,
+                _error_response(
+                    message_id,
+                    "action_not_allowed",
+                ),
             )
             return
+
+        response = self._forward_action(
+            message_id,
+            action,
+        )
 
         self._send_response(
             connection_handle,
             message_id,
-            _error_response(
-                message_id,
-                "action_not_allowed",
-            ),
+            response,
         )
 
     def run(self):

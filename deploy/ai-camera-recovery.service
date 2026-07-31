@@ -1,6 +1,7 @@
 [Unit]
 Description=AI Camera restricted recovery agent
-After=local-fs.target
+After=local-fs.target ai-camera-command-helper.service
+Wants=ai-camera-command-helper.service
 Documentation=file:///home/jmendo182/ai_camera/docs/recovery_protocol.md
 
 [Service]

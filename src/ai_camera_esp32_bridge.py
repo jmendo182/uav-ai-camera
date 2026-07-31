@@ -34,6 +34,7 @@ MAX_RECOVERY_RESPONSE_BYTES = 256 * 1024
 
 ALLOWED_ACTIONS = {
     "get_status",
+    "restart_surveillance",
 }
 
 
@@ -77,6 +78,12 @@ def validate_request(request: Any) -> dict[str, Any] | None:
         return reject(
             request_id,
             "parameters_must_be_object",
+        )
+
+    if parameters:
+        return reject(
+            request_id,
+            "parameters_not_allowed",
         )
 
     return None
@@ -280,7 +287,8 @@ def main() -> int:
         flush=True,
     )
     print(
-        "Allowed actions: get_status",
+        "Allowed actions: "
+        "get_status, restart_surveillance",
         flush=True,
     )
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restricted, read-only recovery agent for the AI Camera."""
+"""Restricted recovery agent for the AI Camera."""
 
 from __future__ import annotations
 
@@ -27,12 +27,20 @@ SERVICES = (
     "ai-camera.service",
     "ai-camera-field-watchdog.service",
     "ai-camera-health-log.service",
+    "ai-camera-command-helper.service",
 )
 
 SOCKET_PATH = Path(
     os.environ.get(
         "AI_CAMERA_RECOVERY_SOCKET",
         f"/run/user/{os.getuid()}/ai-camera-recovery.sock",
+    )
+)
+
+COMMAND_SOCKET_PATH = Path(
+    os.environ.get(
+        "AI_CAMERA_COMMAND_SOCKET",
+        "/run/ai-camera-command/command.sock",
     )
 )
 
@@ -160,7 +168,12 @@ def build_status() -> dict[str, Any]:
             "pid": os.getpid(),
             "uid": os.getuid(),
             "protocol": PROTOCOL_VERSION,
-            "read_only": True,
+            "read_only": False,
+            "control_model": "allowlisted",
+            "allowed_actions": [
+                "get_status",
+                "restart_surveillance",
+            ],
         },
     }
 
@@ -176,6 +189,48 @@ def reject(
         "state": "rejected",
         "error": error,
     }
+
+
+def forward_to_command_helper(
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    payload = (
+        json.dumps(
+            request,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        + b"\n"
+    )
+
+    with socket.socket(
+        socket.AF_UNIX,
+        socket.SOCK_STREAM,
+    ) as connection:
+        connection.settimeout(10)
+        connection.connect(
+            str(COMMAND_SOCKET_PATH)
+        )
+        connection.sendall(payload)
+
+        raw_response = receive_line(
+            connection
+        )
+
+    if not raw_response:
+        raise RuntimeError(
+            "Command helper returned no response"
+        )
+
+    response = json.loads(
+        raw_response.decode("utf-8")
+    )
+
+    if not isinstance(response, dict):
+        raise RuntimeError(
+            "Command-helper response was not an object"
+        )
+
+    return response
 
 
 def process_request(request: Any) -> dict[str, Any]:
@@ -198,16 +253,53 @@ def process_request(request: Any) -> dict[str, Any]:
     if not isinstance(parameters, dict):
         return reject(request_id, "parameters_must_be_object")
 
-    if request.get("action") != "get_status":
-        return reject(request_id, "action_not_allowed")
+    if parameters:
+        return reject(
+            request_id,
+            "parameters_not_allowed",
+        )
 
-    return {
-        "protocol": PROTOCOL_VERSION,
-        "request_id": request_id,
-        "accepted": True,
-        "state": "completed",
-        "result": build_status(),
-    }
+    action = request.get("action")
+
+    if action == "get_status":
+        return {
+            "protocol": PROTOCOL_VERSION,
+            "request_id": request_id,
+            "accepted": True,
+            "state": "completed",
+            "result": build_status(),
+        }
+
+    if action == "restart_surveillance":
+        try:
+            return forward_to_command_helper(
+                request
+            )
+        except (
+            FileNotFoundError,
+            ConnectionRefusedError,
+            socket.timeout,
+            OSError,
+            RuntimeError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+        ) as error:
+            print(
+                "Command-helper forwarding failed: "
+                f"{error}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+            return reject(
+                request_id,
+                "command_helper_unavailable",
+            )
+
+    return reject(
+        request_id,
+        "action_not_allowed",
+    )
 
 
 def receive_line(connection: socket.socket) -> bytes:
@@ -326,7 +418,11 @@ def main() -> int:
             f"AI Camera recovery agent listening on {SOCKET_PATH}",
             flush=True,
         )
-        print("Allowed actions: get_status", flush=True)
+        print(
+            "Allowed actions: "
+            "get_status, restart_surveillance",
+            flush=True,
+        )
 
         try:
             while not stopping:
