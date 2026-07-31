@@ -13,7 +13,10 @@ Phase 1 uses newline-delimited JSON over a local Unix-domain socket.
 
 Development socket:
 
-    /run/user/<uid>/ai-camera-recovery.sock
+    /run/ai-camera-recovery/recovery.sock
+
+The systemd service creates the runtime directory with mode 0700 and
+the socket with mode 0600. Both are owned by the AI Camera service user.
 
 ## Phase 1 allowlist
 

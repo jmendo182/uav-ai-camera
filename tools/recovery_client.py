@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 import socket
 import sys
 import uuid
@@ -15,10 +14,7 @@ PROTOCOL_VERSION = 1
 MAX_RESPONSE_BYTES = 64 * 1024
 
 SOCKET_PATH = Path(
-    os.environ.get(
-        "AI_CAMERA_RECOVERY_SOCKET",
-        f"/run/user/{os.getuid()}/ai-camera-recovery.sock",
-    )
+    "/run/ai-camera-recovery/recovery.sock"
 )
 
 
