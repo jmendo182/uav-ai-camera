@@ -262,9 +262,6 @@ def communicate() -> None:
             flush=True,
         )
 
-        time.sleep(2)
-        connection.reset_input_buffer()
-
         while True:
             raw_line = connection.readline()
 
