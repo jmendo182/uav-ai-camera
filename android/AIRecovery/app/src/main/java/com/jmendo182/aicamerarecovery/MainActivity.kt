@@ -3,6 +3,7 @@ package com.jmendo182.aicamerarecovery
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -126,6 +127,14 @@ private fun RecoveryDiscoveryScreen() {
         mutableStateOf<String?>(null)
     }
 
+    var gatewayDevice by remember {
+        mutableStateOf<BluetoothDevice?>(null)
+    }
+
+    var gattStatus by remember {
+        mutableStateOf(GatewayGattStatus())
+    }
+
     var statusMessage by remember {
         mutableStateOf(
             if (permissionsGranted) {
@@ -134,6 +143,13 @@ private fun RecoveryDiscoveryScreen() {
                 "Nearby devices permission is required."
             }
         )
+    }
+
+    val gatewayClient = remember(context) {
+        BleGatewayClient(context) { newStatus ->
+            gattStatus = newStatus
+            statusMessage = newStatus.message
+        }
     }
 
     val scanCallback = remember {
@@ -157,6 +173,8 @@ private fun RecoveryDiscoveryScreen() {
                         ?: GATEWAY_NAME
 
                 gatewayAddress = result.device.address
+                gatewayDevice = result.device
+                gattStatus = GatewayGattStatus()
 
                 statusMessage =
                     "Recovery gateway discovered."
@@ -189,8 +207,12 @@ private fun RecoveryDiscoveryScreen() {
     }
 
     fun startGatewayScan() {
+        gatewayClient.disconnect()
+
         gatewayName = null
         gatewayAddress = null
+        gatewayDevice = null
+        gattStatus = GatewayGattStatus()
 
         if (!hasBlePermissions(context)) {
             permissionsGranted = false
@@ -295,7 +317,7 @@ private fun RecoveryDiscoveryScreen() {
                 }
         }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(gatewayClient) {
         onDispose {
             mainHandler.removeCallbacksAndMessages(null)
 
@@ -304,6 +326,7 @@ private fun RecoveryDiscoveryScreen() {
             } catch (_: SecurityException) {
                 // Activity is closing.
             }
+            gatewayClient.close()
         }
     }
 
@@ -386,7 +409,75 @@ private fun RecoveryDiscoveryScreen() {
                     }
                 }
             }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "GATT Connection",
+                        fontWeight = FontWeight.Bold,
+                    )
 
+                    Text(
+                        text =
+                            "State: " +
+                                    when (gattStatus.phase) {
+                                        GatewayGattPhase.DISCONNECTED ->
+                                            "Disconnected"
+
+                                        GatewayGattPhase.CONNECTING ->
+                                            "Connecting"
+
+                                        GatewayGattPhase.DISCOVERING_SERVICES ->
+                                            "Discovering services"
+
+                                        GatewayGattPhase.READY ->
+                                            "Ready"
+
+                                        GatewayGattPhase.ERROR ->
+                                            "Error"
+                                    },
+                    )
+
+                    Text(
+                        text = gattStatus.message,
+                    )
+
+                    Text(
+                        text =
+                            "Request characteristic: " +
+                                    if (gattStatus.requestFound) {
+                                        "Found"
+                                    } else {
+                                        "Not verified"
+                                    },
+                    )
+
+                    Text(
+                        text =
+                            "Response characteristic: " +
+                                    if (gattStatus.responseFound) {
+                                        "Found"
+                                    } else {
+                                        "Not verified"
+                                    },
+                    )
+
+                    Text(
+                        text =
+                            "Challenge characteristic: " +
+                                    if (gattStatus.challengeFound) {
+                                        "Found"
+                                    } else {
+                                        "Not verified"
+                                    },
+                    )
+                }
+            }
             when {
                 !permissionsGranted -> {
                     Button(
@@ -447,6 +538,56 @@ private fun RecoveryDiscoveryScreen() {
                             }
                         } else {
                             Text("Scan Gateway")
+                        }
+                    }
+                }
+            }
+
+            gatewayDevice?.let { device ->
+                when (gattStatus.phase) {
+                    GatewayGattPhase.CONNECTING,
+                    GatewayGattPhase.DISCOVERING_SERVICES -> {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = false,
+                            onClick = {},
+                        ) {
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 3.dp,
+                                )
+
+                                Text("Connecting")
+                            }
+                        }
+                    }
+
+                    GatewayGattPhase.READY -> {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                gatewayClient.disconnect()
+                            },
+                        ) {
+                            Text("Disconnect Gateway")
+                        }
+                    }
+
+                    else -> {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !isScanning,
+                            onClick = {
+                                gatewayClient.connect(device)
+                            },
+                        ) {
+                            Text("Connect Gateway")
                         }
                     }
                 }
