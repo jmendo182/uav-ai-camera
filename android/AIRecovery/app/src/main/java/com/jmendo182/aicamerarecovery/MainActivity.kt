@@ -22,7 +22,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -125,6 +127,20 @@ private fun RecoveryDiscoveryScreen() {
         )
     }
 
+    var recoveryRequestInProgress by remember {
+        mutableStateOf(false)
+    }
+
+    var recoveryRequestMessage by remember {
+        mutableStateOf(
+            "No recovery status request has been sent."
+        )
+    }
+
+    var recoveryStatusJson by remember {
+        mutableStateOf<String?>(null)
+    }
+
     val bluetoothManager = remember {
         context.getSystemService(BluetoothManager::class.java)
     }
@@ -175,12 +191,38 @@ private fun RecoveryDiscoveryScreen() {
         )
     }
 
-    val gatewayClient = remember(context) {
-        BleGatewayClient(context) { newStatus ->
-            gattStatus = newStatus
-            statusMessage = newStatus.message
+    val gatewayClient =
+        remember(
+            context,
+            recoveryKeyStore,
+        ) {
+            BleGatewayClient(
+                context = context,
+                calculateHmac =
+                    recoveryKeyStore::calculateHmac,
+                onStatusChanged = { newStatus ->
+                    gattStatus = newStatus
+                    statusMessage =
+                        newStatus.message
+                },
+                onRequestStateChanged = {
+                        inProgress,
+                        message,
+                    ->
+                    recoveryRequestInProgress =
+                        inProgress
+
+                    recoveryRequestMessage =
+                        message
+                },
+                onRecoveryStatusReceived = {
+                        responseText,
+                    ->
+                    recoveryStatusJson =
+                        responseText
+                },
+            )
         }
-    }
 
     val scanCallback = remember {
         object : ScanCallback() {
@@ -366,6 +408,9 @@ private fun RecoveryDiscoveryScreen() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(
+                    rememberScrollState()
+                )
                 .padding(innerPadding)
                 .padding(24.dp),
             verticalArrangement =
@@ -624,6 +669,95 @@ private fun RecoveryDiscoveryScreen() {
                 }
             }
 
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier =
+                        Modifier.padding(16.dp),
+                    verticalArrangement =
+                        Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Recovery Status",
+                        fontWeight =
+                            FontWeight.Bold,
+                    )
+
+                    Text(
+                        text =
+                            recoveryRequestMessage,
+                    )
+
+                    Button(
+                        modifier =
+                            Modifier.fillMaxWidth(),
+                        enabled =
+                            gattStatus.phase ==
+                                GatewayGattPhase.READY &&
+                                recoveryKeyEnrolled &&
+                                !recoveryRequestInProgress,
+                        onClick = {
+                            recoveryStatusJson =
+                                null
+
+                            gatewayClient
+                                .requestStatus()
+                        },
+                    ) {
+                        if (
+                            recoveryRequestInProgress
+                        ) {
+                            Row(
+                                verticalAlignment =
+                                    Alignment
+                                        .CenterVertically,
+                                horizontalArrangement =
+                                    Arrangement
+                                        .spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier =
+                                        Modifier.size(
+                                            22.dp
+                                        ),
+                                    strokeWidth = 3.dp,
+                                )
+
+                                Text(
+                                    "Requesting Status"
+                                )
+                            }
+                        } else {
+                            Text(
+                                "Get Recovery Status"
+                            )
+                        }
+                    }
+
+                    if (!recoveryKeyEnrolled) {
+                        Text(
+                            text =
+                                "Enroll the recovery key before requesting status.",
+                        )
+                    }
+
+                    recoveryStatusJson?.let {
+                            responseText,
+                        ->
+                        Text(
+                            text =
+                                "Gateway response:",
+                            fontWeight =
+                                FontWeight.Medium,
+                        )
+
+                        Text(
+                            text = responseText,
+                        )
+                    }
+                }
+            }
             when {
                 !permissionsGranted -> {
                     Button(
