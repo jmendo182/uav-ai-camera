@@ -22,6 +22,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -94,6 +98,32 @@ private fun hasBlePermissions(context: Context): Boolean {
 @Composable
 private fun RecoveryDiscoveryScreen() {
     val context = LocalContext.current
+
+    val recoveryKeyStore = remember {
+        RecoveryKeyStore()
+    }
+
+    var recoveryKeyText by remember {
+        mutableStateOf("")
+    }
+
+    var recoveryKeyEnrolled by remember {
+        mutableStateOf(
+            runCatching {
+                recoveryKeyStore.hasKey()
+            }.getOrDefault(false)
+        )
+    }
+
+    var recoveryKeyMessage by remember {
+        mutableStateOf(
+            if (recoveryKeyEnrolled) {
+                "A recovery key is enrolled."
+            } else {
+                "No recovery key is enrolled."
+            }
+        )
+    }
 
     val bluetoothManager = remember {
         context.getSystemService(BluetoothManager::class.java)
@@ -478,6 +508,122 @@ private fun RecoveryDiscoveryScreen() {
                     )
                 }
             }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement =
+                        Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Recovery Authentication",
+                        fontWeight = FontWeight.Bold,
+                    )
+
+                    Text(
+                        text =
+                            "Key status: " +
+                                    if (recoveryKeyEnrolled) {
+                                        "Enrolled"
+                                    } else {
+                                        "Not enrolled"
+                                    },
+                    )
+
+                    Text(
+                        text = recoveryKeyMessage,
+                    )
+
+                    if (!recoveryKeyEnrolled) {
+                        OutlinedTextField(
+                            modifier = Modifier.fillMaxWidth(),
+                            value = recoveryKeyText,
+                            onValueChange = { newValue ->
+                                recoveryKeyText =
+                                    newValue
+                                        .filter { character ->
+                                            character.isDigit() ||
+                                                    character
+                                                        .lowercaseChar() in
+                                                    'a'..'f'
+                                        }
+                                        .take(64)
+                            },
+                            label = {
+                                Text("64-character recovery key")
+                            },
+                            supportingText = {
+                                Text(
+                                    "${recoveryKeyText.length}/64 hexadecimal characters"
+                                )
+                            },
+                            singleLine = true,
+                            visualTransformation =
+                                PasswordVisualTransformation(),
+                            keyboardOptions =
+                                KeyboardOptions(
+                                    keyboardType =
+                                        KeyboardType.Ascii,
+                                ),
+                        )
+
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled =
+                                recoveryKeyText.length == 64,
+                            onClick = {
+                                try {
+                                    recoveryKeyStore.enrollHexKey(
+                                        recoveryKeyText
+                                    )
+
+                                    recoveryKeyText = ""
+                                    recoveryKeyEnrolled = true
+                                    recoveryKeyMessage =
+                                        "Recovery key was stored in Android Keystore."
+                                } catch (error: Exception) {
+                                    recoveryKeyText = ""
+                                    recoveryKeyEnrolled = false
+                                    recoveryKeyMessage =
+                                        "Key enrollment failed: " +
+                                                (
+                                                        error.message
+                                                            ?: "unknown error"
+                                                        )
+                                }
+                            },
+                        ) {
+                            Text("Enroll Recovery Key")
+                        }
+                    } else {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                try {
+                                    recoveryKeyStore.deleteKey()
+
+                                    recoveryKeyText = ""
+                                    recoveryKeyEnrolled = false
+                                    recoveryKeyMessage =
+                                        "Recovery key was deleted."
+                                } catch (error: Exception) {
+                                    recoveryKeyMessage =
+                                        "Key deletion failed: " +
+                                                (
+                                                        error.message
+                                                            ?: "unknown error"
+                                                        )
+                                }
+                            },
+                        ) {
+                            Text("Delete Recovery Key")
+                        }
+                    }
+                }
+            }
+
             when {
                 !permissionsGranted -> {
                     Button(
