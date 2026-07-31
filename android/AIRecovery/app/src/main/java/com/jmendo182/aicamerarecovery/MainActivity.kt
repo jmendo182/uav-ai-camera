@@ -133,6 +133,15 @@ private fun RecoveryDiscoveryScreen() {
     var showDeleteKeyConfirmation by remember {
         mutableStateOf(false)
     }
+
+    var showRestartConfirmation by remember {
+        mutableStateOf(false)
+    }
+
+    var recoveryCommandJson by remember {
+        mutableStateOf<String?>(null)
+    }
+
     var recoveryRequestInProgress by remember {
         mutableStateOf(false)
     }
@@ -225,6 +234,12 @@ private fun RecoveryDiscoveryScreen() {
                         responseText,
                     ->
                     recoveryStatusJson =
+                        responseText
+                },
+                onRecoveryCommandReceived = {
+                        responseText,
+                    ->
+                    recoveryCommandJson =
                         responseText
                 },
             )
@@ -460,6 +475,49 @@ private fun RecoveryDiscoveryScreen() {
             },
         )
     }
+    if (showRestartConfirmation) {
+        AlertDialog(
+            onDismissRequest = {
+                showRestartConfirmation = false
+            },
+            title = {
+                Text("Restart surveillance?")
+            },
+            text = {
+                Text(
+                    "This restarts only the fixed field-surveillance service. " +
+                        "Recording may be interrupted briefly. " +
+                        "The command cannot change the boot mode."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRestartConfirmation =
+                            false
+
+                        recoveryCommandJson = null
+
+                        gatewayClient
+                            .restartSurveillance()
+                    },
+                ) {
+                    Text("Restart")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showRestartConfirmation =
+                            false
+                    },
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
     ) { innerPadding ->
@@ -771,7 +829,7 @@ private fun RecoveryDiscoveryScreen() {
                                 )
 
                                 Text(
-                                    "Requesting Status"
+                                    "Request in Progress"
                                 )
                             }
                         } else {
@@ -794,6 +852,84 @@ private fun RecoveryDiscoveryScreen() {
                     )
                 }
             }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier =
+                        Modifier.padding(16.dp),
+                    verticalArrangement =
+                        Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Field Commands",
+                        fontWeight =
+                            FontWeight.Bold,
+                    )
+
+                    Text(
+                        text =
+                            "Only fixed, allowlisted commands are available. " +
+                                "Remote boot-mode changes and arbitrary commands are not supported.",
+                    )
+
+                    Button(
+                        modifier =
+                            Modifier.fillMaxWidth(),
+                        enabled =
+                            gattStatus.phase ==
+                                GatewayGattPhase.READY &&
+                                recoveryKeyEnrolled &&
+                                !recoveryRequestInProgress,
+                        onClick = {
+                            showRestartConfirmation =
+                                true
+                        },
+                    ) {
+                        if (
+                            recoveryRequestInProgress
+                        ) {
+                            Row(
+                                verticalAlignment =
+                                    Alignment
+                                        .CenterVertically,
+                                horizontalArrangement =
+                                    Arrangement
+                                        .spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier =
+                                        Modifier.size(
+                                            22.dp
+                                        ),
+                                    strokeWidth = 3.dp,
+                                )
+
+                                Text(
+                                    "Request in Progress"
+                                )
+                            }
+                        } else {
+                            Text(
+                                "Restart Surveillance"
+                            )
+                        }
+                    }
+
+                    if (!recoveryKeyEnrolled) {
+                        Text(
+                            text =
+                                "Enroll the recovery key before running field commands.",
+                        )
+                    }
+
+                    RecoveryCommandResult(
+                        responseText =
+                            recoveryCommandJson,
+                    )
+                }
+            }
+
             when {
                 !permissionsGranted -> {
                     Button(
@@ -916,7 +1052,7 @@ private fun RecoveryDiscoveryScreen() {
 
                 Text(
                     text =
-                        "Authenticated read-only recovery channel is available.",
+                        "Authenticated allowlisted recovery channel is available.",
                     color =
                         MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium,

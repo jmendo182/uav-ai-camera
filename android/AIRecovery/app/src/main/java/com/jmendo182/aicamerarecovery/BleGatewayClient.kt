@@ -57,6 +57,11 @@ internal data class GatewayGattStatus(
     val challengeFound: Boolean = false,
 )
 
+private enum class RecoveryRequestKind {
+    STATUS,
+    RESTART_SURVEILLANCE,
+}
+
 @Suppress("DEPRECATION")
 internal class BleGatewayClient(
     context: Context,
@@ -67,6 +72,8 @@ internal class BleGatewayClient(
     private val onRequestStateChanged:
         (Boolean, String) -> Unit,
     private val onRecoveryStatusReceived:
+        (String) -> Unit,
+    private val onRecoveryCommandReceived:
         (String) -> Unit,
 ) {
     private val appContext =
@@ -89,6 +96,9 @@ internal class BleGatewayClient(
     private var isReady = false
     private var nextMessageId = 1
     private var pendingMessageId: Int? = null
+
+    private var pendingRequestKind:
+        RecoveryRequestKind? = null
 
     private var responseAssembler:
         RecoveryResponseAssembler? = null
@@ -435,20 +445,43 @@ internal class BleGatewayClient(
                 val messageId =
                     pendingMessageId
 
-                if (messageId == null) {
+                val requestKind =
+                    pendingRequestKind
+
+                if (
+                    messageId == null ||
+                    requestKind == null
+                ) {
                     challenge.fill(0)
                     return
                 }
 
                 val request =
                     try {
-                        RecoveryProtocol
-                            .buildGetStatusRequest(
-                                messageId = messageId,
-                                challenge = challenge,
-                                calculateHmac =
-                                    calculateHmac,
-                            )
+                        when (requestKind) {
+                            RecoveryRequestKind.STATUS ->
+                                RecoveryProtocol
+                                    .buildGetStatusRequest(
+                                        messageId =
+                                            messageId,
+                                        challenge =
+                                            challenge,
+                                        calculateHmac =
+                                            calculateHmac,
+                                    )
+
+                            RecoveryRequestKind
+                                .RESTART_SURVEILLANCE ->
+                                RecoveryProtocol
+                                    .buildRestartSurveillanceRequest(
+                                        messageId =
+                                            messageId,
+                                        challenge =
+                                            challenge,
+                                        calculateHmac =
+                                            calculateHmac,
+                                    )
+                        }
                     } catch (error: Exception) {
                         challenge.fill(0)
 
@@ -463,7 +496,6 @@ internal class BleGatewayClient(
                     }
 
                 challenge.fill(0)
-
                 val requestTarget =
                     requestCharacteristic
 
@@ -485,7 +517,14 @@ internal class BleGatewayClient(
 
                 publishRequestState(
                     true,
-                    "Sending authenticated status request...",
+                    when (requestKind) {
+                        RecoveryRequestKind.STATUS ->
+                            "Sending authenticated status request..."
+
+                        RecoveryRequestKind
+                            .RESTART_SURVEILLANCE ->
+                            "Sending authenticated restart command..."
+                    },
                 )
 
                 val writeStarted =
@@ -616,8 +655,23 @@ internal class BleGatewayClient(
         }
     }
 
-    @SuppressLint("MissingPermission")
     fun requestStatus() {
+        startRequest(
+            RecoveryRequestKind.STATUS
+        )
+    }
+
+    fun restartSurveillance() {
+        startRequest(
+            RecoveryRequestKind
+                .RESTART_SURVEILLANCE
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startRequest(
+        requestKind: RecoveryRequestKind,
+    ) {
         val gatt = bluetoothGatt
         val challenge = challengeCharacteristic
 
@@ -647,13 +701,21 @@ internal class BleGatewayClient(
             }
 
         pendingMessageId = messageId
+        pendingRequestKind = requestKind
 
         responseAssembler =
             RecoveryResponseAssembler(messageId)
 
         publishRequestState(
             true,
-            "Reading authentication challenge...",
+            when (requestKind) {
+                RecoveryRequestKind.STATUS ->
+                    "Reading authentication challenge for status..."
+
+                RecoveryRequestKind
+                    .RESTART_SURVEILLANCE ->
+                    "Reading authentication challenge for restart command..."
+            },
         )
 
         val readStarted =
@@ -669,7 +731,6 @@ internal class BleGatewayClient(
             )
         }
     }
-
     @SuppressLint("MissingPermission")
     fun disconnect() {
         val gatt = bluetoothGatt
@@ -701,6 +762,10 @@ internal class BleGatewayClient(
 
         pendingRequestBytes?.fill(0)
         pendingRequestBytes = null
+
+        pendingMessageId = null
+        pendingRequestKind = null
+        responseAssembler = null
 
         resetTransportState()
         closeCurrentGatt()
@@ -735,7 +800,29 @@ internal class BleGatewayClient(
         if (completedResponse == null) {
             publishRequestState(
                 true,
-                "Receiving recovery status...",
+                when (pendingRequestKind) {
+                    RecoveryRequestKind.STATUS ->
+                        "Receiving recovery status..."
+
+                    RecoveryRequestKind
+                        .RESTART_SURVEILLANCE ->
+                        "Receiving restart command result..."
+
+                    null ->
+                        "Receiving recovery response..."
+                },
+            )
+            return
+        }
+
+        val completedRequestKind =
+            pendingRequestKind
+
+        if (completedRequestKind == null) {
+            completedResponse.fill(0)
+
+            failRequest(
+                "Recovery request state was lost."
             )
             return
         }
@@ -745,6 +832,7 @@ internal class BleGatewayClient(
         )
 
         pendingMessageId = null
+        pendingRequestKind = null
         responseAssembler = null
 
         val responseText =
@@ -756,13 +844,29 @@ internal class BleGatewayClient(
 
         publishRequestState(
             false,
-            "Recovery status received.",
+            when (completedRequestKind) {
+                RecoveryRequestKind.STATUS ->
+                    "Recovery status received."
+
+                RecoveryRequestKind
+                    .RESTART_SURVEILLANCE ->
+                    "Restart command response received."
+            },
         )
 
         mainHandler.post {
-            onRecoveryStatusReceived(
-                responseText
-            )
+            when (completedRequestKind) {
+                RecoveryRequestKind.STATUS ->
+                    onRecoveryStatusReceived(
+                        responseText
+                    )
+
+                RecoveryRequestKind
+                    .RESTART_SURVEILLANCE ->
+                    onRecoveryCommandReceived(
+                        responseText
+                    )
+            }
         }
     }
 
@@ -776,9 +880,11 @@ internal class BleGatewayClient(
 
         val hadPendingRequest =
             pendingMessageId != null ||
+                pendingRequestKind != null ||
                 responseAssembler != null
 
         pendingMessageId = null
+        pendingRequestKind = null
         responseAssembler = null
 
         if (hadPendingRequest) {

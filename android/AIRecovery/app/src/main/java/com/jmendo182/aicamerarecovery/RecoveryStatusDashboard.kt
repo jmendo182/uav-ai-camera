@@ -30,6 +30,8 @@ internal data class RecoveryAgentSnapshot(
     val uid: Int?,
     val protocol: Int?,
     val readOnly: Boolean?,
+    val controlModel: String?,
+    val allowedActions: List<String>,
 )
 
 internal data class RecoveryPowerSnapshot(
@@ -83,6 +85,14 @@ internal object RecoveryStatusParser {
                     readOnly =
                         value.booleanOrNull(
                             "read_only"
+                        ),
+                    controlModel =
+                        value.stringOrNull(
+                            "control_model"
+                        ),
+                    allowedActions =
+                        value.stringList(
+                            "allowed_actions"
                         ),
                 )
             }
@@ -407,30 +417,54 @@ internal fun RecoveryStatusDashboard(
             StatusLine(
                 label = "Access",
                 value =
-                    when (
+                    when {
                         snapshot.agent
-                            ?.readOnly
-                    ) {
-                        true -> "Read-only"
-                        false -> "Writable"
-                        null -> "Unknown"
+                            ?.controlModel ==
+                            "allowlisted" ->
+                            "Allowlisted control"
+
+                        snapshot.agent
+                            ?.readOnly == true ->
+                            "Read-only"
+
+                        snapshot.agent
+                            ?.readOnly == false ->
+                            "Writable"
+
+                        else ->
+                            "Unknown"
                     },
                 tone =
-                    when (
+                    when {
                         snapshot.agent
-                            ?.readOnly
-                    ) {
-                        true ->
+                            ?.controlModel ==
+                            "allowlisted" ->
                             IndicatorTone.POSITIVE
 
-                        false ->
+                        snapshot.agent
+                            ?.readOnly == true ->
+                            IndicatorTone.POSITIVE
+
+                        snapshot.agent
+                            ?.readOnly == false ->
                             IndicatorTone.WARNING
 
-                        null ->
+                        else ->
                             IndicatorTone.NEUTRAL
                     },
             )
 
+            AdaptiveDetailRow(
+                label = "Allowed actions",
+                value =
+                    snapshot.agent
+                        ?.allowedActions
+                        ?.joinToString()
+                        ?.ifBlank {
+                            "None reported"
+                        }
+                        ?: "Unknown",
+            )
             AdaptiveDetailRow(
                 label = "Protocol",
                 value =
@@ -936,6 +970,27 @@ private fun JSONObject.intOrNull(
         getInt(key)
     } else {
         null
+    }
+}
+
+private fun JSONObject.stringList(
+    key: String,
+): List<String> {
+    val values = optJSONArray(key)
+        ?: return emptyList()
+
+    return buildList {
+        for (index in 0 until values.length()) {
+            val value =
+                values.optString(
+                    index,
+                    "",
+                )
+
+            if (value.isNotBlank()) {
+                add(value)
+            }
+        }
     }
 }
 

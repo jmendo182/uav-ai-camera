@@ -3,6 +3,7 @@ package com.jmendo182.aicamerarecovery
 internal object RecoveryProtocol {
     const val VERSION = 1
     const val GET_STATUS_OPCODE = 1
+    const val RESTART_SURVEILLANCE_OPCODE = 2
 
     const val CHALLENGE_LENGTH = 8
     const val AUTH_TAG_LENGTH = 8
@@ -21,8 +22,40 @@ internal object RecoveryProtocol {
         challenge: ByteArray,
         calculateHmac: (ByteArray) -> ByteArray,
     ): ByteArray {
+        return buildAuthenticatedRequest(
+            messageId = messageId,
+            opcode = GET_STATUS_OPCODE,
+            challenge = challenge,
+            calculateHmac = calculateHmac,
+        )
+    }
+
+    fun buildRestartSurveillanceRequest(
+        messageId: Int,
+        challenge: ByteArray,
+        calculateHmac: (ByteArray) -> ByteArray,
+    ): ByteArray {
+        return buildAuthenticatedRequest(
+            messageId = messageId,
+            opcode =
+                RESTART_SURVEILLANCE_OPCODE,
+            challenge = challenge,
+            calculateHmac = calculateHmac,
+        )
+    }
+
+    private fun buildAuthenticatedRequest(
+        messageId: Int,
+        opcode: Int,
+        challenge: ByteArray,
+        calculateHmac: (ByteArray) -> ByteArray,
+    ): ByteArray {
         require(messageId in 0..255) {
             "Message ID must fit in one byte."
+        }
+
+        require(opcode in 0..255) {
+            "Opcode must fit in one byte."
         }
 
         require(challenge.size == CHALLENGE_LENGTH) {
@@ -33,7 +66,7 @@ internal object RecoveryProtocol {
             byteArrayOf(
                 VERSION.toByte(),
                 messageId.toByte(),
-                GET_STATUS_OPCODE.toByte(),
+                opcode.toByte(),
                 0,
             )
 
@@ -96,8 +129,7 @@ internal object RecoveryProtocol {
             authenticationMessage.fill(0)
             fullHmac.fill(0)
         }
-    }
-}
+    }}
 
 internal class RecoveryResponseAssembler(
     private val expectedMessageId: Int,
