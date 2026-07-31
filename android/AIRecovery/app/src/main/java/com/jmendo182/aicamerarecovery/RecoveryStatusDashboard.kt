@@ -1,6 +1,7 @@
 package com.jmendo182.aicamerarecovery
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,6 +10,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,67 +69,55 @@ internal object RecoveryStatusParser {
     fun parse(rawJson: String): RecoveryStatusSnapshot {
         val root = JSONObject(rawJson)
         val result = root.optJSONObject("result")
-
-        val agentObject =
-            result?.optJSONObject("agent")
-
-        val powerObject =
-            result?.optJSONObject("power")
-
-        val servicesObject =
-            result?.optJSONObject("services")
+        val agentObject = result?.optJSONObject("agent")
+        val powerObject = result?.optJSONObject("power")
+        val servicesObject = result?.optJSONObject("services")
 
         val agent =
-            agentObject?.let { objectValue ->
+            agentObject?.let { value ->
                 RecoveryAgentSnapshot(
-                    pid =
-                        objectValue.intOrNull("pid"),
-                    uid =
-                        objectValue.intOrNull("uid"),
+                    pid = value.intOrNull("pid"),
+                    uid = value.intOrNull("uid"),
                     protocol =
-                        objectValue.intOrNull(
-                            "protocol"
-                        ),
+                        value.intOrNull("protocol"),
                     readOnly =
-                        objectValue.booleanOrNull(
+                        value.booleanOrNull(
                             "read_only"
                         ),
                 )
             }
 
         val power =
-            powerObject?.let { objectValue ->
+            powerObject?.let { value ->
                 RecoveryPowerSnapshot(
                     available =
-                        objectValue.booleanOrNull(
+                        value.booleanOrNull(
                             "available"
                         ),
                     raw =
-                        objectValue.stringOrNull(
-                            "raw"
-                        ),
+                        value.stringOrNull("raw"),
                     activeUndervoltage =
-                        objectValue.booleanOrNull(
+                        value.booleanOrNull(
                             "active_undervoltage"
                         ),
                     undervoltageHasOccurred =
-                        objectValue.booleanOrNull(
+                        value.booleanOrNull(
                             "undervoltage_has_occurred"
                         ),
                     activeThrottling =
-                        objectValue.booleanOrNull(
+                        value.booleanOrNull(
                             "active_throttling"
                         ),
                     throttlingHasOccurred =
-                        objectValue.booleanOrNull(
+                        value.booleanOrNull(
                             "throttling_has_occurred"
                         ),
                     activeFrequencyCapped =
-                        objectValue.booleanOrNull(
+                        value.booleanOrNull(
                             "active_frequency_capped"
                         ),
                     frequencyCappingHasOccurred =
-                        objectValue.booleanOrNull(
+                        value.booleanOrNull(
                             "frequency_capping_has_occurred"
                         ),
                 )
@@ -137,48 +127,38 @@ internal object RecoveryStatusParser {
             mutableListOf<RecoveryServiceSnapshot>()
 
         if (servicesObject != null) {
-            val serviceNames =
-                mutableListOf<String>()
-
+            val names = mutableListOf<String>()
             val keys = servicesObject.keys()
 
             while (keys.hasNext()) {
-                serviceNames += keys.next()
+                names += keys.next()
             }
 
-            serviceNames
-                .sorted()
-                .forEach { serviceName ->
-                    val serviceObject =
-                        servicesObject.optJSONObject(
-                            serviceName
-                        )
+            names.sorted().forEach { name ->
+                val value =
+                    servicesObject.optJSONObject(name)
 
-                    services +=
-                        RecoveryServiceSnapshot(
-                            name = serviceName,
-                            enabled =
-                                serviceObject
-                                    ?.stringOrNull(
-                                        "enabled"
-                                    ),
-                            active =
-                                serviceObject
-                                    ?.stringOrNull(
-                                        "active"
-                                    ),
-                            sub =
-                                serviceObject
-                                    ?.stringOrNull(
-                                        "sub"
-                                    ),
-                            load =
-                                serviceObject
-                                    ?.stringOrNull(
-                                        "load"
-                                    ),
-                        )
-                }
+                services +=
+                    RecoveryServiceSnapshot(
+                        name = name,
+                        enabled =
+                            value?.stringOrNull(
+                                "enabled"
+                            ),
+                        active =
+                            value?.stringOrNull(
+                                "active"
+                            ),
+                        sub =
+                            value?.stringOrNull(
+                                "sub"
+                            ),
+                        load =
+                            value?.stringOrNull(
+                                "load"
+                            ),
+                    )
+            }
         }
 
         return RecoveryStatusSnapshot(
@@ -206,6 +186,13 @@ internal object RecoveryStatusParser {
     }
 }
 
+private enum class IndicatorTone {
+    POSITIVE,
+    WARNING,
+    NEGATIVE,
+    NEUTRAL,
+}
+
 @Composable
 internal fun RecoveryStatusDashboard(
     responseText: String?,
@@ -226,6 +213,11 @@ internal fun RecoveryStatusDashboard(
     val snapshot = parseResult.getOrNull()
 
     if (snapshot == null) {
+        StatusPill(
+            text = "Response format error",
+            tone = IndicatorTone.NEGATIVE,
+        )
+
         Text(
             text =
                 "The gateway response could not be displayed as a dashboard.",
@@ -241,12 +233,49 @@ internal fun RecoveryStatusDashboard(
         return
     }
 
-    val powerHealthy =
+    val hasActivePowerProblem =
         snapshot.power?.let { power ->
-            power.available != false &&
-                power.activeUndervoltage != true &&
-                power.activeThrottling != true &&
-                power.activeFrequencyCapped != true
+            power.available == false ||
+                power.activeUndervoltage == true ||
+                power.activeThrottling == true ||
+                power.activeFrequencyCapped == true
+        }
+
+    val hasHistoricalPowerEvent =
+        snapshot.power?.let { power ->
+            power.undervoltageHasOccurred == true ||
+                power.throttlingHasOccurred == true ||
+                power.frequencyCappingHasOccurred == true
+        }
+
+    val powerStatus =
+        when {
+            snapshot.power == null ->
+                "Unavailable"
+
+            hasActivePowerProblem == true ->
+                "Attention required"
+
+            hasHistoricalPowerEvent == true ->
+                "Healthy now · past event"
+
+            else ->
+                "Healthy"
+        }
+
+    val powerTone =
+        when {
+            snapshot.power == null ->
+                IndicatorTone.NEUTRAL
+
+            hasActivePowerProblem == true ->
+                IndicatorTone.NEGATIVE
+
+            hasHistoricalPowerEvent == true ->
+                IndicatorTone.WARNING
+
+            else ->
+                IndicatorTone.POSITIVE
         }
 
     Column(
@@ -256,44 +285,49 @@ internal fun RecoveryStatusDashboard(
         DashboardSection(
             title = "System",
         ) {
-            DetailRow(
-                label = "Request",
+            StatusLine(
+                label = "Authentication",
                 value =
                     when (snapshot.accepted) {
                         true -> "Authenticated"
                         false -> "Rejected"
                         null -> "Unknown"
                     },
+                tone =
+                    when (snapshot.accepted) {
+                        true ->
+                            IndicatorTone.POSITIVE
+
+                        false ->
+                            IndicatorTone.NEGATIVE
+
+                        null ->
+                            IndicatorTone.NEUTRAL
+                    },
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "State",
                 value =
                     snapshot.state
-                        ?.replaceFirstChar {
-                            it.uppercase()
-                        }
-                        ?: "Unknown",
+                        .displayValue(),
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Hostname",
                 value =
                     snapshot.hostname
                         ?: "Unknown",
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Boot mode",
                 value =
                     snapshot.mode
-                        ?.replaceFirstChar {
-                            it.uppercase()
-                        }
-                        ?: "Unknown",
+                        .displayValue(),
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Uptime",
                 value =
                     formatUptime(
@@ -305,17 +339,13 @@ internal fun RecoveryStatusDashboard(
         DashboardSection(
             title = "Power Health",
         ) {
-            DetailRow(
+            StatusLine(
                 label = "Status",
-                value =
-                    when (powerHealthy) {
-                        true -> "Healthy"
-                        false -> "Attention required"
-                        null -> "Unavailable"
-                    },
+                value = powerStatus,
+                tone = powerTone,
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Active undervoltage",
                 value =
                     snapshot.power
@@ -323,7 +353,7 @@ internal fun RecoveryStatusDashboard(
                         .yesNoUnknown(),
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Active throttling",
                 value =
                     snapshot.power
@@ -331,7 +361,7 @@ internal fun RecoveryStatusDashboard(
                         .yesNoUnknown(),
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Frequency capped",
                 value =
                     snapshot.power
@@ -339,7 +369,7 @@ internal fun RecoveryStatusDashboard(
                         .yesNoUnknown(),
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Past undervoltage",
                 value =
                     snapshot.power
@@ -347,7 +377,7 @@ internal fun RecoveryStatusDashboard(
                         .yesNoUnknown(),
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Past throttling",
                 value =
                     snapshot.power
@@ -355,28 +385,53 @@ internal fun RecoveryStatusDashboard(
                         .yesNoUnknown(),
             )
 
-            snapshot.power
-                ?.raw
-                ?.let { rawValue ->
-                    DetailRow(
-                        label = "Firmware value",
-                        value = rawValue,
-                    )
-                }
+            AdaptiveDetailRow(
+                label = "Past frequency cap",
+                value =
+                    snapshot.power
+                        ?.frequencyCappingHasOccurred
+                        .yesNoUnknown(),
+            )
+
+            snapshot.power?.raw?.let { raw ->
+                AdaptiveDetailRow(
+                    label = "Firmware value",
+                    value = raw,
+                )
+            }
         }
 
         DashboardSection(
             title = "Recovery Agent",
         ) {
-            DetailRow(
-                label = "Read-only",
+            StatusLine(
+                label = "Access",
                 value =
-                    snapshot.agent
-                        ?.readOnly
-                        .yesNoUnknown(),
+                    when (
+                        snapshot.agent
+                            ?.readOnly
+                    ) {
+                        true -> "Read-only"
+                        false -> "Writable"
+                        null -> "Unknown"
+                    },
+                tone =
+                    when (
+                        snapshot.agent
+                            ?.readOnly
+                    ) {
+                        true ->
+                            IndicatorTone.POSITIVE
+
+                        false ->
+                            IndicatorTone.WARNING
+
+                        null ->
+                            IndicatorTone.NEUTRAL
+                    },
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Protocol",
                 value =
                     snapshot.agent
@@ -385,7 +440,7 @@ internal fun RecoveryStatusDashboard(
                         ?: "Unknown",
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Process ID",
                 value =
                     snapshot.agent
@@ -394,7 +449,7 @@ internal fun RecoveryStatusDashboard(
                         ?: "Unknown",
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "User ID",
                 value =
                     snapshot.agent
@@ -424,8 +479,7 @@ internal fun RecoveryStatusDashboard(
 
                         if (
                             index <
-                            snapshot.services
-                                .lastIndex
+                            snapshot.services.lastIndex
                         ) {
                             HorizontalDivider()
                         }
@@ -436,14 +490,14 @@ internal fun RecoveryStatusDashboard(
         DashboardSection(
             title = "Request Details",
         ) {
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Request ID",
                 value =
                     snapshot.requestId
                         ?: "Unknown",
             )
 
-            DetailRow(
+            AdaptiveDetailRow(
                 label = "Envelope protocol",
                 value =
                     snapshot.protocol
@@ -471,13 +525,13 @@ private fun DashboardSection(
                 containerColor =
                     MaterialTheme.colorScheme
                         .surfaceVariant
-                        .copy(alpha = 0.55f),
+                        .copy(alpha = 0.62f),
             ),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement =
-                Arrangement.spacedBy(10.dp),
+                Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 text = title,
@@ -493,29 +547,177 @@ private fun DashboardSection(
 }
 
 @Composable
-private fun DetailRow(
+private fun AdaptiveDetailRow(
     label: String,
     value: String,
 ) {
-    Row(
+    BoxWithConstraints(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(12.dp),
-        verticalAlignment =
-            Alignment.Top,
+    ) {
+        if (maxWidth < 330.dp) {
+            Column(
+                modifier =
+                    Modifier.fillMaxWidth(),
+                verticalArrangement =
+                    Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = label,
+                    style =
+                        MaterialTheme.typography
+                            .bodySmall,
+                    color =
+                        MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                )
+
+                Text(
+                    text = value,
+                    fontWeight =
+                        FontWeight.Medium,
+                )
+            }
+        } else {
+            Row(
+                modifier =
+                    Modifier.fillMaxWidth(),
+                horizontalArrangement =
+                    Arrangement.spacedBy(16.dp),
+                verticalAlignment =
+                    Alignment.Top,
+            ) {
+                Text(
+                    modifier =
+                        Modifier.weight(1f),
+                    text = label,
+                    color =
+                        MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                )
+
+                Text(
+                    modifier =
+                        Modifier.weight(1f),
+                    text = value,
+                    fontWeight =
+                        FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusLine(
+    label: String,
+    value: String,
+    tone: IndicatorTone,
+) {
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (maxWidth < 330.dp) {
+            Column(
+                verticalArrangement =
+                    Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = label,
+                    color =
+                        MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                )
+
+                StatusPill(
+                    text = value,
+                    tone = tone,
+                )
+            }
+        } else {
+            Row(
+                modifier =
+                    Modifier.fillMaxWidth(),
+                horizontalArrangement =
+                    Arrangement.SpaceBetween,
+                verticalAlignment =
+                    Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label,
+                    color =
+                        MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                )
+
+                StatusPill(
+                    text = value,
+                    tone = tone,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(
+    text: String,
+    tone: IndicatorTone,
+) {
+    val containerColor =
+        when (tone) {
+            IndicatorTone.POSITIVE ->
+                MaterialTheme.colorScheme
+                    .tertiaryContainer
+
+            IndicatorTone.WARNING ->
+                MaterialTheme.colorScheme
+                    .secondaryContainer
+
+            IndicatorTone.NEGATIVE ->
+                MaterialTheme.colorScheme
+                    .errorContainer
+
+            IndicatorTone.NEUTRAL ->
+                MaterialTheme.colorScheme
+                    .surfaceVariant
+        }
+
+    val contentColor =
+        when (tone) {
+            IndicatorTone.POSITIVE ->
+                MaterialTheme.colorScheme
+                    .onTertiaryContainer
+
+            IndicatorTone.WARNING ->
+                MaterialTheme.colorScheme
+                    .onSecondaryContainer
+
+            IndicatorTone.NEGATIVE ->
+                MaterialTheme.colorScheme
+                    .onErrorContainer
+
+            IndicatorTone.NEUTRAL ->
+                MaterialTheme.colorScheme
+                    .onSurfaceVariant
+        }
+
+    Surface(
+        color = containerColor,
+        contentColor = contentColor,
+        shape =
+            MaterialTheme.shapes.large,
     ) {
         Text(
-            modifier = Modifier.weight(1f),
-            text = label,
-            color =
-                MaterialTheme.colorScheme
-                    .onSurfaceVariant,
-        )
-
-        Text(
-            modifier = Modifier.weight(1f),
-            text = value,
-            fontWeight = FontWeight.Medium,
+            modifier =
+                Modifier.padding(
+                    horizontal = 12.dp,
+                    vertical = 6.dp,
+                ),
+            text = text,
+            style =
+                MaterialTheme.typography
+                    .labelLarge,
+            fontWeight = FontWeight.SemiBold,
         )
     }
 }
@@ -533,28 +735,66 @@ private fun ServiceStatusRow(
                 it.uppercase()
             }
 
+    val activeText =
+        service.active
+            ?.replaceFirstChar {
+                it.uppercase()
+            }
+            ?: "Unknown"
+
+    val tone =
+        when (service.active) {
+            "active" ->
+                IndicatorTone.POSITIVE
+
+            "failed" ->
+                IndicatorTone.NEGATIVE
+
+            "activating",
+            "deactivating" ->
+                IndicatorTone.WARNING
+
+            else ->
+                IndicatorTone.NEUTRAL
+        }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement =
-            Arrangement.spacedBy(4.dp),
+            Arrangement.spacedBy(7.dp),
     ) {
-        Text(
-            text = displayName,
-            fontWeight = FontWeight.Medium,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement =
+                Arrangement.spacedBy(12.dp),
+            verticalAlignment =
+                Alignment.CenterVertically,
+        ) {
+            Text(
+                modifier = Modifier.weight(1f),
+                text = displayName,
+                fontWeight = FontWeight.Medium,
+            )
+
+            StatusPill(
+                text = activeText,
+                tone = tone,
+            )
+        }
 
         Text(
             text =
                 listOfNotNull(
-                    service.active,
                     service.enabled,
                     service.sub,
+                    service.load,
                 ).joinToString(" · ")
                     .ifBlank {
-                        "State unavailable"
+                        "Service details unavailable"
                     },
             style =
-                MaterialTheme.typography.bodySmall,
+                MaterialTheme.typography
+                    .bodySmall,
             color =
                 MaterialTheme.colorScheme
                     .onSurfaceVariant,
@@ -592,14 +832,21 @@ private fun RawResponseSection(
         }
 
         if (expanded) {
-            Text(
-                text = responseText,
-                style =
-                    MaterialTheme.typography
-                        .bodySmall,
-                fontFamily =
-                    FontFamily.Monospace,
-            )
+            Card(
+                modifier =
+                    Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    modifier =
+                        Modifier.padding(12.dp),
+                    text = responseText,
+                    style =
+                        MaterialTheme.typography
+                            .bodySmall,
+                    fontFamily =
+                        FontFamily.Monospace,
+                )
+            }
         }
     }
 }
@@ -610,6 +857,14 @@ private fun Boolean?.yesNoUnknown(): String {
         false -> "No"
         null -> "Unknown"
     }
+}
+
+private fun String?.displayValue(): String {
+    return this
+        ?.replaceFirstChar {
+            it.uppercase()
+        }
+        ?: "Unknown"
 }
 
 private fun formatUptime(
@@ -629,6 +884,14 @@ private fun formatUptime(
     remaining %= 3_600
 
     val minutes = remaining / 60
+
+    if (
+        days == 0L &&
+        hours == 0L &&
+        minutes == 0L
+    ) {
+        return "<1m"
+    }
 
     val parts =
         mutableListOf<String>()

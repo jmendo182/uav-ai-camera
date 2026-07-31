@@ -1,5 +1,8 @@
 package com.jmendo182.aicamerarecovery
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
@@ -127,6 +130,9 @@ private fun RecoveryDiscoveryScreen() {
         )
     }
 
+    var showDeleteKeyConfirmation by remember {
+        mutableStateOf(false)
+    }
     var recoveryRequestInProgress by remember {
         mutableStateOf(false)
     }
@@ -402,6 +408,58 @@ private fun RecoveryDiscoveryScreen() {
         }
     }
 
+    if (showDeleteKeyConfirmation) {
+        AlertDialog(
+            onDismissRequest = {
+                showDeleteKeyConfirmation = false
+            },
+            title = {
+                Text("Delete recovery key?")
+            },
+            text = {
+                Text(
+                    "The app will no longer be able to authenticate recovery requests until the key is enrolled again."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        try {
+                            recoveryKeyStore.deleteKey()
+
+                            recoveryKeyText = ""
+                            recoveryKeyEnrolled = false
+                            recoveryStatusJson = null
+                            recoveryKeyMessage =
+                                "Recovery key was deleted."
+                        } catch (error: Exception) {
+                            recoveryKeyMessage =
+                                "Key deletion failed: " +
+                                    (
+                                        error.message
+                                            ?: "unknown error"
+                                    )
+                        } finally {
+                            showDeleteKeyConfirmation =
+                                false
+                        }
+                    },
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteKeyConfirmation =
+                            false
+                    },
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
     Scaffold(
         modifier = Modifier.fillMaxSize(),
     ) { innerPadding ->
@@ -412,7 +470,9 @@ private fun RecoveryDiscoveryScreen() {
                     rememberScrollState()
                 )
                 .padding(innerPadding)
-                .padding(24.dp),
+                .navigationBarsPadding()
+                .padding(24.dp)
+                .padding(bottom = 32.dp),
             verticalArrangement =
                 Arrangement.spacedBy(16.dp),
         ) {
@@ -646,21 +706,7 @@ private fun RecoveryDiscoveryScreen() {
                         Button(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
-                                try {
-                                    recoveryKeyStore.deleteKey()
-
-                                    recoveryKeyText = ""
-                                    recoveryKeyEnrolled = false
-                                    recoveryKeyMessage =
-                                        "Recovery key was deleted."
-                                } catch (error: Exception) {
-                                    recoveryKeyMessage =
-                                        "Key deletion failed: " +
-                                                (
-                                                        error.message
-                                                            ?: "unknown error"
-                                                        )
-                                }
+                                showDeleteKeyConfirmation = true
                             },
                         ) {
                             Text("Delete Recovery Key")
