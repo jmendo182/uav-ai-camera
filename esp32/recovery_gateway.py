@@ -9,6 +9,7 @@ Stage 4A security boundary:
 - Bounded requests and responses
 """
 
+import os
 import sys
 import time
 import uselect
@@ -20,6 +21,15 @@ try:
 except ImportError:
     import json
 
+from recovery_auth import (
+    CHALLENGE_BYTES,
+    HEADER_BYTES,
+    TAG_BYTES,
+    build_auth_tag,
+    constant_time_equal,
+    load_key,
+)
+
 
 PROTOCOL_VERSION = 1
 
@@ -28,11 +38,16 @@ DEVICE_NAME = "AI-Camera-Recovery"
 SERVICE_UUID = "7f0a1000-5f6b-4d3f-9a31-11f5d4c10000"
 REQUEST_UUID = "7f0a1001-5f6b-4d3f-9a31-11f5d4c10000"
 RESPONSE_UUID = "7f0a1002-5f6b-4d3f-9a31-11f5d4c10000"
+CHALLENGE_UUID = "7f0a1003-5f6b-4d3f-9a31-11f5d4c10000"
 
 OPCODE_GET_STATUS = 1
 
-REQUEST_LENGTH_BYTES = 4
-REQUEST_BUFFER_BYTES = 20
+REQUEST_LENGTH_BYTES = (
+    HEADER_BYTES
+    + CHALLENGE_BYTES
+    + TAG_BYTES
+)
+REQUEST_BUFFER_BYTES = REQUEST_LENGTH_BYTES
 
 BLE_FRAME_HEADER_BYTES = 4
 BLE_FRAME_PAYLOAD_BYTES = 16
@@ -47,6 +62,10 @@ MAX_SERIAL_RESPONSE_BYTES = 8192
 ADVERTISEMENT_INTERVAL_US = 250000
 NOTIFICATION_DELAY_MS = 20
 MAIN_LOOP_DELAY_MS = 20
+
+MIN_REQUEST_INTERVAL_MS = 1000
+MAX_AUTH_FAILURES = 5
+AUTH_LOCKOUT_MS = 30000
 
 _IRQ_CENTRAL_CONNECT = 1
 _IRQ_CENTRAL_DISCONNECT = 2
@@ -70,6 +89,11 @@ _RECOVERY_SERVICE = (
         ),
         (
             bluetooth.UUID(RESPONSE_UUID),
+            bluetooth.FLAG_READ
+            | bluetooth.FLAG_NOTIFY,
+        ),
+        (
+            bluetooth.UUID(CHALLENGE_UUID),
             bluetooth.FLAG_READ
             | bluetooth.FLAG_NOTIFY,
         ),
@@ -161,6 +185,7 @@ class RecoveryGateway:
             (
                 self._request_handle,
                 self._response_handle,
+                self._challenge_handle,
             ),
         ) = self._ble.gatts_register_services(
             (_RECOVERY_SERVICE,)
@@ -172,6 +197,14 @@ class RecoveryGateway:
             False,
         )
 
+        self._auth_key = load_key()
+        self._challenge = os.urandom(
+            CHALLENGE_BYTES
+        )
+        self._auth_failures = 0
+        self._lockout_until_ms = None
+        self._last_request_ms = None
+
         self._connection_handle = None
         self._pending_request = None
 
@@ -181,14 +214,46 @@ class RecoveryGateway:
             uselect.POLLIN,
         )
 
+        self._write_challenge()
         self._ble.irq(self._irq)
         self._advertise()
 
         _write_serial_line(
-            "BLE_GATEWAY_READY name={}".format(
+            "BLE_GATEWAY_READY name={} auth=hmac-sha256".format(
                 DEVICE_NAME
             )
         )
+
+    def _write_challenge(self):
+        self._ble.gatts_write(
+            self._challenge_handle,
+            self._challenge,
+        )
+
+    def _rotate_challenge(
+        self,
+        connection_handle=None,
+    ):
+        self._challenge = os.urandom(
+            CHALLENGE_BYTES
+        )
+        self._write_challenge()
+
+        if (
+            connection_handle is None
+            or connection_handle
+            != self._connection_handle
+        ):
+            return
+
+        try:
+            self._ble.gatts_notify(
+                connection_handle,
+                self._challenge_handle,
+                self._challenge,
+            )
+        except OSError:
+            pass
 
     def _advertise(self):
         self._ble.gap_advertise(
@@ -208,6 +273,9 @@ class RecoveryGateway:
 
             if self._connection_handle is None:
                 self._connection_handle = (
+                    connection_handle
+                )
+                self._rotate_challenge(
                     connection_handle
                 )
             else:
@@ -231,6 +299,7 @@ class RecoveryGateway:
             ):
                 self._connection_handle = None
                 self._pending_request = None
+                self._rotate_challenge()
                 self._advertise()
 
             return
@@ -265,7 +334,11 @@ class RecoveryGateway:
                     raw_request,
                 )
 
-    def _validate_request(self, raw_request):
+    def _validate_request(
+        self,
+        raw_request,
+        expected_challenge,
+    ):
         message_id = 0
 
         if len(raw_request) >= 2:
@@ -276,18 +349,64 @@ class RecoveryGateway:
                 message_id,
                 None,
                 "invalid_request_length",
+                False,
             )
 
-        version = raw_request[0]
-        message_id = raw_request[1]
-        opcode = raw_request[2]
-        flags = raw_request[3]
+        header = raw_request[:HEADER_BYTES]
+
+        challenge_start = HEADER_BYTES
+        challenge_end = (
+            challenge_start
+            + CHALLENGE_BYTES
+        )
+        tag_end = challenge_end + TAG_BYTES
+
+        supplied_challenge = raw_request[
+            challenge_start:challenge_end
+        ]
+        supplied_tag = raw_request[
+            challenge_end:tag_end
+        ]
+
+        expected_tag = build_auth_tag(
+            self._auth_key,
+            header,
+            expected_challenge,
+        )
+
+        if not constant_time_equal(
+            supplied_challenge,
+            expected_challenge,
+        ):
+            return (
+                message_id,
+                None,
+                "authentication_failed",
+                True,
+            )
+
+        if not constant_time_equal(
+            supplied_tag,
+            expected_tag,
+        ):
+            return (
+                message_id,
+                None,
+                "authentication_failed",
+                True,
+            )
+
+        version = header[0]
+        message_id = header[1]
+        opcode = header[2]
+        flags = header[3]
 
         if version != PROTOCOL_VERSION:
             return (
                 message_id,
                 None,
                 "unsupported_protocol",
+                False,
             )
 
         if opcode != OPCODE_GET_STATUS:
@@ -295,6 +414,7 @@ class RecoveryGateway:
                 message_id,
                 None,
                 "action_not_allowed",
+                False,
             )
 
         if flags != 0:
@@ -302,9 +422,60 @@ class RecoveryGateway:
                 message_id,
                 None,
                 "unsupported_flags",
+                False,
             )
 
-        return message_id, opcode, None
+        return (
+            message_id,
+            opcode,
+            None,
+            False,
+        )
+
+    def _rate_limit_error(self):
+        now = time.ticks_ms()
+
+        if self._lockout_until_ms is not None:
+            if (
+                time.ticks_diff(
+                    self._lockout_until_ms,
+                    now,
+                )
+                > 0
+            ):
+                return "temporarily_locked"
+
+            self._lockout_until_ms = None
+            self._auth_failures = 0
+
+        if self._last_request_ms is not None:
+            elapsed = time.ticks_diff(
+                now,
+                self._last_request_ms,
+            )
+
+            if elapsed < MIN_REQUEST_INTERVAL_MS:
+                return "rate_limited"
+
+        self._last_request_ms = now
+        return None
+
+    def _record_auth_failure(self):
+        self._auth_failures += 1
+
+        if self._auth_failures < MAX_AUTH_FAILURES:
+            return False
+
+        self._lockout_until_ms = time.ticks_add(
+            time.ticks_ms(),
+            AUTH_LOCKOUT_MS,
+        )
+
+        return True
+
+    def _record_auth_success(self):
+        self._auth_failures = 0
+        self._lockout_until_ms = None
 
     def _wait_for_serial_response(
         self,
@@ -483,11 +654,57 @@ class RecoveryGateway:
         connection_handle,
         raw_request,
     ):
+        message_id = 0
+
+        if len(raw_request) >= 2:
+            message_id = raw_request[1]
+
+        expected_challenge = self._challenge
+
+        # Every request attempt consumes the current
+        # challenge, including rejected requests.
+        self._rotate_challenge(
+            connection_handle
+        )
+
+        rate_error = self._rate_limit_error()
+
+        if rate_error is not None:
+            self._send_response(
+                connection_handle,
+                message_id,
+                _error_response(
+                    message_id,
+                    rate_error,
+                ),
+            )
+            return
+
         (
             message_id,
             opcode,
             error,
-        ) = self._validate_request(raw_request)
+            auth_failed,
+        ) = self._validate_request(
+            raw_request,
+            expected_challenge,
+        )
+
+        if auth_failed:
+            locked = self._record_auth_failure()
+
+            if locked:
+                error = "temporarily_locked"
+
+            self._send_response(
+                connection_handle,
+                message_id,
+                _error_response(
+                    message_id,
+                    error,
+                ),
+            )
+            return
 
         if error is not None:
             self._send_response(
@@ -499,6 +716,8 @@ class RecoveryGateway:
                 ),
             )
             return
+
+        self._record_auth_success()
 
         if opcode == OPCODE_GET_STATUS:
             response = self._forward_get_status(

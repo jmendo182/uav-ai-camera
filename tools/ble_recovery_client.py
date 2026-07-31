@@ -8,9 +8,27 @@ import asyncio
 import json
 import secrets
 import sys
+from pathlib import Path
 from typing import Any
 
 from bleak import BleakClient, BleakScanner
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+ESP32_SOURCE_DIRECTORY = REPOSITORY_ROOT / "esp32"
+
+sys.path.insert(
+    0,
+    str(ESP32_SOURCE_DIRECTORY),
+)
+
+from recovery_auth import (  # noqa: E402
+    CHALLENGE_BYTES,
+    HEADER_BYTES,
+    TAG_BYTES,
+    build_auth_tag,
+    load_key,
+)
 
 
 PROTOCOL_VERSION = 1
@@ -21,9 +39,17 @@ DEVICE_NAME = "AI-Camera-Recovery"
 SERVICE_UUID = "7f0a1000-5f6b-4d3f-9a31-11f5d4c10000"
 REQUEST_UUID = "7f0a1001-5f6b-4d3f-9a31-11f5d4c10000"
 RESPONSE_UUID = "7f0a1002-5f6b-4d3f-9a31-11f5d4c10000"
+CHALLENGE_UUID = "7f0a1003-5f6b-4d3f-9a31-11f5d4c10000"
 
 SCAN_TIMEOUT_SECONDS = 15.0
 RESPONSE_TIMEOUT_SECONDS = 20.0
+
+DEFAULT_KEY_PATH = (
+    Path.home()
+    / ".config"
+    / "ai-camera"
+    / "ble_recovery.key"
+)
 
 FRAME_HEADER_BYTES = 4
 MAX_CHUNKS = 255
@@ -135,7 +161,19 @@ async def find_gateway(
 async def request_status(
     scan_timeout: float,
     response_timeout: float,
+    key_path: Path,
 ) -> dict[str, Any]:
+    key_path = key_path.expanduser()
+
+    try:
+        authentication_key = load_key(
+            str(key_path)
+        )
+    except (OSError, ValueError) as error:
+        raise RuntimeError(
+            f"authentication_key_unavailable:{error}"
+        ) from error
+
     print(
         f"Scanning for {DEVICE_NAME} "
         f"for up to {scan_timeout:.0f} seconds..."
@@ -153,7 +191,8 @@ async def request_status(
     )
 
     message_id = secrets.randbelow(255) + 1
-    request = bytes(
+
+    header = bytes(
         (
             PROTOCOL_VERSION,
             message_id,
@@ -161,6 +200,11 @@ async def request_status(
             0,
         )
     )
+
+    if len(header) != HEADER_BYTES:
+        raise RuntimeError(
+            "invalid_request_header"
+        )
 
     assembler = ResponseAssembler(message_id)
 
@@ -170,6 +214,43 @@ async def request_status(
         await client.connect()
 
         print("BLE connected:", client.is_connected)
+
+        challenge = bytes(
+            await client.read_gatt_char(
+                CHALLENGE_UUID
+            )
+        )
+
+        if len(challenge) != CHALLENGE_BYTES:
+            raise RuntimeError(
+                "invalid_gateway_challenge"
+            )
+
+        authentication_tag = build_auth_tag(
+            authentication_key,
+            header,
+            challenge,
+        )
+
+        if len(authentication_tag) != TAG_BYTES:
+            raise RuntimeError(
+                "invalid_authentication_tag"
+            )
+
+        request = (
+            header
+            + challenge
+            + authentication_tag
+        )
+
+        if len(request) != (
+            HEADER_BYTES
+            + CHALLENGE_BYTES
+            + TAG_BYTES
+        ):
+            raise RuntimeError(
+                "invalid_authenticated_request"
+            )
 
         await client.start_notify(
             RESPONSE_UUID,
@@ -256,6 +337,16 @@ def parse_args() -> argparse.Namespace:
         default=RESPONSE_TIMEOUT_SECONDS,
     )
 
+    parser.add_argument(
+        "--key",
+        type=Path,
+        default=DEFAULT_KEY_PATH,
+        help=(
+            "Path to the raw 32-byte BLE "
+            "recovery authentication key."
+        ),
+    )
+
     return parser.parse_args()
 
 
@@ -266,6 +357,7 @@ async def async_main() -> int:
         response = await request_status(
             scan_timeout=args.scan_timeout,
             response_timeout=args.response_timeout,
+            key_path=args.key,
         )
     except (
         RuntimeError,
