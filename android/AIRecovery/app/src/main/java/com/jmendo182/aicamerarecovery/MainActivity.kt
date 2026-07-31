@@ -1,47 +1,470 @@
 package com.jmendo182.aicamerarecovery
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelUuid
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.jmendo182.aicamerarecovery.ui.theme.AICRTheme
+
+private const val GATEWAY_NAME = "AI-Camera-Recovery"
+private const val SCAN_TIMEOUT_MS = 10_000L
+
+private val RECOVERY_SERVICE_UUID: ParcelUuid =
+    ParcelUuid.fromString(
+        "7f0a1000-5f6b-4d3f-9a31-11f5d4c10000"
+    )
+
+private val BLE_PERMISSIONS = arrayOf(
+    Manifest.permission.BLUETOOTH_SCAN,
+    Manifest.permission.BLUETOOTH_CONNECT,
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         enableEdgeToEdge()
+
         setContent {
             AICRTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    RecoveryDiscoveryScreen()
                 }
             }
         }
     }
 }
 
-@Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
+private fun hasBlePermissions(context: Context): Boolean {
+    return BLE_PERMISSIONS.all { permission ->
+        context.checkSelfPermission(permission) ==
+                PackageManager.PERMISSION_GRANTED
+    }
 }
 
-@Preview(showBackground = true)
+@SuppressLint("MissingPermission")
 @Composable
-fun GreetingPreview() {
-    AICRTheme {
-        Greeting("Android")
+private fun RecoveryDiscoveryScreen() {
+    val context = LocalContext.current
+
+    val bluetoothManager = remember {
+        context.getSystemService(BluetoothManager::class.java)
+    }
+
+    val bluetoothAdapter = remember {
+        bluetoothManager?.adapter
+    }
+
+    val mainHandler = remember {
+        Handler(Looper.getMainLooper())
+    }
+
+    var permissionsGranted by remember {
+        mutableStateOf(hasBlePermissions(context))
+    }
+
+    var activeScanner by remember {
+        mutableStateOf<BluetoothLeScanner?>(null)
+    }
+
+    var isScanning by remember {
+        mutableStateOf(false)
+    }
+
+    var gatewayName by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var gatewayAddress by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var statusMessage by remember {
+        mutableStateOf(
+            if (permissionsGranted) {
+                "Ready to scan for the recovery gateway."
+            } else {
+                "Nearby devices permission is required."
+            }
+        )
+    }
+
+    val scanCallback = remember {
+        object : ScanCallback() {
+            override fun onScanResult(
+                callbackType: Int,
+                result: ScanResult,
+            ) {
+                mainHandler.removeCallbacksAndMessages(null)
+
+                try {
+                    activeScanner?.stopScan(this)
+                } catch (_: SecurityException) {
+                    // Permission may have changed while scanning.
+                }
+
+                isScanning = false
+
+                gatewayName =
+                    result.scanRecord?.deviceName
+                        ?: GATEWAY_NAME
+
+                gatewayAddress = result.device.address
+
+                statusMessage =
+                    "Recovery gateway discovered."
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                mainHandler.removeCallbacksAndMessages(null)
+
+                isScanning = false
+                statusMessage =
+                    "BLE scan failed with code $errorCode."
+            }
+        }
+    }
+
+    fun stopScanForTimeout() {
+        if (!isScanning) {
+            return
+        }
+
+        try {
+            activeScanner?.stopScan(scanCallback)
+        } catch (_: SecurityException) {
+            // Permission may have changed while scanning.
+        }
+
+        isScanning = false
+        statusMessage =
+            "No recovery gateway was found. Check that the ESP32 is powered and nearby."
+    }
+
+    fun startGatewayScan() {
+        gatewayName = null
+        gatewayAddress = null
+
+        if (!hasBlePermissions(context)) {
+            permissionsGranted = false
+            statusMessage =
+                "Nearby devices permission is required."
+            return
+        }
+
+        permissionsGranted = true
+
+        if (bluetoothAdapter == null) {
+            statusMessage =
+                "This phone does not support Bluetooth."
+            return
+        }
+
+        if (!bluetoothAdapter.isEnabled) {
+            statusMessage =
+                "Bluetooth must be enabled before scanning."
+            return
+        }
+
+        val scanner = bluetoothAdapter.bluetoothLeScanner
+
+        if (scanner == null) {
+            statusMessage =
+                "The Bluetooth LE scanner is unavailable."
+            return
+        }
+
+        val filter = ScanFilter.Builder()
+            .setServiceUuid(RECOVERY_SERVICE_UUID)
+            .build()
+
+        val settings = ScanSettings.Builder()
+            .setScanMode(
+                ScanSettings.SCAN_MODE_LOW_LATENCY
+            )
+            .build()
+
+        activeScanner = scanner
+        isScanning = true
+        statusMessage =
+            "Scanning for $GATEWAY_NAME..."
+
+        try {
+            scanner.startScan(
+                listOf(filter),
+                settings,
+                scanCallback,
+            )
+        } catch (error: SecurityException) {
+            isScanning = false
+            permissionsGranted = false
+            statusMessage =
+                "Bluetooth permission was denied."
+            return
+        } catch (error: IllegalStateException) {
+            isScanning = false
+            statusMessage =
+                "Bluetooth is not ready: ${error.message}"
+            return
+        }
+
+        mainHandler.removeCallbacksAndMessages(null)
+        mainHandler.postDelayed(
+            { stopScanForTimeout() },
+            SCAN_TIMEOUT_MS,
+        )
+    }
+
+    val permissionLauncher =
+        rememberLauncherForActivityResult(
+            contract =
+                ActivityResultContracts
+                    .RequestMultiplePermissions(),
+        ) { results ->
+            permissionsGranted =
+                BLE_PERMISSIONS.all { permission ->
+                    results[permission] == true
+                }
+
+            statusMessage =
+                if (permissionsGranted) {
+                    "Permission granted. Tap Scan Gateway."
+                } else {
+                    "Nearby devices permission was denied."
+                }
+        }
+
+    val enableBluetoothLauncher =
+        rememberLauncherForActivityResult(
+            contract =
+                ActivityResultContracts
+                    .StartActivityForResult(),
+        ) {
+            statusMessage =
+                if (bluetoothAdapter?.isEnabled == true) {
+                    "Bluetooth enabled. Tap Scan Gateway."
+                } else {
+                    "Bluetooth remains disabled."
+                }
+        }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
+
+            try {
+                activeScanner?.stopScan(scanCallback)
+            } catch (_: SecurityException) {
+                // Activity is closing.
+            }
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(24.dp),
+            verticalArrangement =
+                Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = "AI Camera Recovery",
+                style =
+                    MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+            )
+
+            Text(
+                text = statusMessage,
+                style =
+                    MaterialTheme.typography.bodyLarge,
+            )
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Recovery Transport",
+                        fontWeight = FontWeight.Bold,
+                    )
+
+                    Text(
+                        text =
+                            "Nearby permission: " +
+                                    if (permissionsGranted) {
+                                        "Granted"
+                                    } else {
+                                        "Not granted"
+                                    },
+                    )
+
+                    Text(
+                        text =
+                            "Bluetooth: " +
+                                    when {
+                                        bluetoothAdapter == null ->
+                                            "Unavailable"
+
+                                        !permissionsGranted ->
+                                            "Permission required"
+
+                                        bluetoothAdapter.isEnabled ->
+                                            "Enabled"
+
+                                        else ->
+                                            "Disabled"
+                                    },
+                    )
+
+                    Text(
+                        text =
+                            "Gateway: " +
+                                    (gatewayName
+                                        ?: "Not discovered"),
+                    )
+
+                    gatewayAddress?.let { address ->
+                        Text(
+                            text = "Address: $address",
+                        )
+                    }
+                }
+            }
+
+            when {
+                !permissionsGranted -> {
+                    Button(
+                        modifier =
+                            Modifier.fillMaxWidth(),
+                        onClick = {
+                            permissionLauncher.launch(
+                                BLE_PERMISSIONS
+                            )
+                        },
+                    ) {
+                        Text("Allow Nearby Devices")
+                    }
+                }
+
+                bluetoothAdapter?.isEnabled == false -> {
+                    Button(
+                        modifier =
+                            Modifier.fillMaxWidth(),
+                        onClick = {
+                            enableBluetoothLauncher.launch(
+                                Intent(
+                                    BluetoothAdapter
+                                        .ACTION_REQUEST_ENABLE
+                                )
+                            )
+                        },
+                    ) {
+                        Text("Enable Bluetooth")
+                    }
+                }
+
+                else -> {
+                    Button(
+                        modifier =
+                            Modifier.fillMaxWidth(),
+                        enabled = !isScanning,
+                        onClick = {
+                            startGatewayScan()
+                        },
+                    ) {
+                        if (isScanning) {
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(
+                                        12.dp
+                                    ),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier =
+                                        Modifier.size(22.dp),
+                                    strokeWidth = 3.dp,
+                                )
+
+                                Text("Scanning")
+                            }
+                        } else {
+                            Text("Scan Gateway")
+                        }
+                    }
+                }
+            }
+
+            if (gatewayAddress != null) {
+                Spacer(
+                    modifier = Modifier.height(4.dp),
+                )
+
+                Text(
+                    text =
+                        "Gateway discovery succeeded. Connection and authentication will be added next.",
+                    color =
+                        MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
     }
 }
