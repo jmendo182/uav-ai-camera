@@ -742,20 +742,10 @@ private fun RecoveryDiscoveryScreen() {
                         )
                     }
 
-                    recoveryStatusJson?.let {
-                            responseText,
-                        ->
-                        Text(
-                            text =
-                                "Gateway response:",
-                            fontWeight =
-                                FontWeight.Medium,
-                        )
-
-                        Text(
-                            text = responseText,
-                        )
-                    }
+                    RecoveryStatusDashboard(
+                        responseText =
+                            recoveryStatusJson,
+                    )
                 }
             }
             when {
@@ -880,7 +870,7 @@ private fun RecoveryDiscoveryScreen() {
 
                 Text(
                     text =
-                        "Gateway discovery succeeded. Connection and authentication will be added next.",
+                        "Authenticated read-only recovery channel is available.",
                     color =
                         MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium,
