@@ -13,6 +13,14 @@ RUNTIME_STATE = Path("/run/ai-camera/watchdog.json")
 PERSISTENT_STATE = Path("/var/lib/ai-camera/watchdog-state.json")
 MOUNTPOINT = Path("/mnt/ai-camera-usb")
 CAMERA = Path(os.environ.get("AI_CAMERA_INPUT", "/dev/video0"))
+PARKING_SERVICE = "ai-camera-parking.service"
+TRANSITION_STATES = frozenset(
+    {
+        "activating",
+        "deactivating",
+        "reloading",
+    }
+)
 POLL_SECONDS = 5
 LOW_SAMPLES_TO_SHED = 2
 STABLE_SAMPLES_TO_RESUME = 12
@@ -38,8 +46,25 @@ def log(message: str) -> None:
     run("logger", "-t", "ai-camera-watchdog", message)
 
 
+def service_state(name: str) -> str:
+    result = run(
+        "systemctl",
+        "is-active",
+        name,
+    )
+    state = result.stdout.strip()
+    return state or "unknown"
+
+
 def service_active(name: str) -> bool:
-    return run("systemctl", "is-active", "--quiet", name).returncode == 0
+    return service_state(name) == "active"
+
+
+def should_start_service(state: str) -> bool:
+    return (
+        state != "active"
+        and state not in TRANSITION_STATES
+    )
 
 
 def service_start(name: str) -> None:
@@ -180,9 +205,25 @@ def main() -> int:
                 service_stop("ai-camera-parking.service")
             pipeline_state = "waiting"
         else:
-            if not service_active("ai-camera-parking.service"):
-                log("Surveillance service inactive with prerequisites ready; starting it")
-                service_start("ai-camera-parking.service")
+            parking_state = service_state(
+                PARKING_SERVICE
+            )
+
+            if parking_state in TRANSITION_STATES:
+                pipeline_state = (
+                    f"service {parking_state}"
+                )
+            elif should_start_service(
+                parking_state
+            ):
+                log(
+                    "Surveillance service "
+                    f"{parking_state} with prerequisites "
+                    "ready; starting it"
+                )
+                service_start(
+                    PARKING_SERVICE
+                )
                 pipeline_state = "starting"
             else:
                 age = latest_segment_age()
@@ -229,8 +270,8 @@ def main() -> int:
             mode=mode,
             pipeline=pipeline_state,
             prerequisite=reason,
-            camera_service=(
-                "active" if service_active("ai-camera-parking.service") else "inactive"
+            camera_service=service_state(
+                PARKING_SERVICE
             ),
             throttle_code=f"0x{value:x}",
             active_undervoltage=active_undervoltage,
