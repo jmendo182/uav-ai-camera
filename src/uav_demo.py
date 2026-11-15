@@ -34,6 +34,14 @@ PERSON_ONLY = os.getenv("SAR_DEMO_PERSON_ONLY", "0").strip().lower() in (
     "1", "true", "yes", "on"
 )
 
+SAR_CLASSES = {
+    item.strip().lower()
+    for item in os.getenv(
+        "SAR_DEMO_CLASSES",
+        "person,car,truck,motorcycle,bus,boat"
+    ).split(",")
+    if item.strip()
+}
 
 def bbox_pixels(bbox, width, height):
     """Convert a Hailo normalized bounding box to clamped pixel corners."""
@@ -54,7 +62,16 @@ def bbox_pixels(bbox, width, height):
 
 class UAVDemoApp(PosterDemoApp):
     """Keep the partner's detection pipeline; replace only its frame overlay."""
+    def get_pipeline_string(self):
+        pipeline = super().get_pipeline_string()
 
+        pipeline = pipeline.replace(
+            "hailooverlay name=ui_sink_overlay",
+            "identity name=ui_sink_overlay"
+        )
+
+
+        return pipeline
     def on_new_sample(self, sink):
         sample = sink.emit("pull-sample")
         if sample is None:
@@ -95,6 +112,8 @@ class UAVDemoApp(PosterDemoApp):
                 continue
             if PERSON_ONLY and label.lower() != "person":
                 continue
+            if label.strip().lower() not in SAR_CLASSES:
+                continue
 
             corners = bbox_pixels(detection.get_bbox(), width, height)
             if corners is None:
@@ -123,6 +142,40 @@ class UAVDemoApp(PosterDemoApp):
         push_latest_frame(self.user_data.display_queue, frame)
         return Gst.FlowReturn.OK
 
+
+def display_loop(display_queue, stop_event):
+    import queue
+    import time
+
+    name = "SAR UAV Camera Test"
+    cv2.namedWindow(name, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(name, 960, 540)
+
+    start = time.monotonic()
+
+    try:
+        while not stop_event.is_set():
+            if time.monotonic() - start > 300:
+                break
+
+            try:
+                frame = display_queue.get(timeout=0.1)
+            except queue.Empty:
+                cv2.waitKey(1)
+                continue
+
+            if frame is None:
+                break
+
+            frame = cv2.resize(frame, (960, 540))
+            cv2.imshow(name, frame)
+
+            key = cv2.waitKey(1) & 0xFF
+            if key in (27, ord("q")):
+                break
+    finally:
+        stop_event.set()
+        cv2.destroyAllWindows()
 
 def main():
     # The original poster_demo.py looks for .env next to the repo root.
