@@ -155,8 +155,6 @@ def display_loop(display_queue, stop_event):
 
     try:
         while not stop_event.is_set():
-            if time.monotonic() - start > 300:
-                break
 
             try:
                 frame = display_queue.get(timeout=0.1)
