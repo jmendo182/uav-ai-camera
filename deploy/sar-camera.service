@@ -1,0 +1,19 @@
+[Unit]
+Description=SAR Drone Wi-Fi AI Camera V3.1
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=jmendo182
+WorkingDirectory=/home/jmendo182/sar_drone_ai
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/jmendo182/sar_drone_ai/.venv/bin/python /home/jmendo182/sar_drone_ai/sar_drone_wifi_stream_v3_1.py
+Restart=on-failure
+RestartSec=15
+KillSignal=SIGINT
+KillMode=mixed
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target
