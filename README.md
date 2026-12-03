@@ -109,3 +109,10 @@ The repository retains the earlier UAV/headless-recorder and poster-demo program
 - `src/integrated_probe.py`
 - `src/integrated_segments.py`
 - `src/poster_demo.py`
+
+## SAR Drone Wi-Fi AI Camera
+
+The Raspberry Pi 5 camera supports combined
+people, vehicle, fire, and smoke detection.
+
+See [V3.1 setup and testing documentation](docs/SAR_WIFI_CAMERA_V3_1.md).
